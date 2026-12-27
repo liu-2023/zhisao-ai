@@ -412,4 +412,33 @@ $("#wordToPdfFile")?.addEventListener("change",async e=>{
   win.document.open();win.document.write("<!doctype html><html lang='zh-CN'><meta charset='utf-8'><title>"+escapeHtml(fileBase(file.name))+"</title><style>body{font-family:'Microsoft YaHei',Arial,sans-serif;line-height:1.75;margin:18mm;color:#222}img{max-width:100%}table{border-collapse:collapse;width:100%}td,th{border:1px solid #aaa;padding:6px}@media print{body{margin:15mm}}</style><body>"+safe+"<script>window.onload=()=>setTimeout(()=>window.print(),400)<\\/script></body></html>");win.document.close();
  }catch(err){win.close();alert("Word转PDF失败："+(err.message||"请重试"))}e.target.value="";
 });
+
+/* Batch OCR: process saved images sequentially and persist text locally. */
+let batchOcrRunning=false;
+$("#batchOcr")?.addEventListener("click",async()=>{
+ const button=$("#batchOcr"),status=$("#batchOcrProgress");
+ if(batchOcrRunning)return;
+ const docs=await new Promise((resolve,reject)=>{const r=tx().getAll();r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error)});
+ if(!docs.length){status.textContent="文档库为空，请先导入或扫描图片。";return}
+ batchOcrRunning=true;button.disabled=true;let worker=null,done=0,failed=0;
+ const lang=$("#ocrLang")?.value||"chi_sim+eng",isRussian=lang.includes("rus");
+ try{
+  status.textContent="正在加载 OCR 引擎…";const T=await ensureTesseract();
+  worker=await T.createWorker(lang,T.OEM.LSTM_ONLY,{logger:m=>{if(m.status==="loading language traineddata")status.textContent="加载语言模型 "+Math.round((m.progress||0)*100)+"%"} ,langPath:isRussian?"https://tessdata.projectnaptha.com/4.0.0_best":"https://tessdata.projectnaptha.com/4.0.0",gzip:true});
+  await worker.setParameters({preserve_interword_spaces:"1",tessedit_pageseg_mode:T.PSM.AUTO});
+  for(let i=0;i<docs.length;i++){
+   const d=docs[i];status.textContent="正在识别 "+(i+1)+"/"+docs.length+"："+d.name;
+   try{
+    const bitmap=await createImageBitmap(d.blob),canvas=document.createElement("canvas");canvas.width=bitmap.width;canvas.height=bitmap.height;canvas.getContext("2d").drawImage(bitmap,0,0);bitmap.close?.();
+    const variants=makeOcrCanvases(canvas);let best=null;
+    for(const variant of variants){const result=await worker.recognize(variant);if(!best||(result.data.confidence||0)>(best.data.confidence||0))best=result;variant.width=variant.height=1}
+    d.ocrText=best?.data.text||"";d.ocrConfidence=Math.round(best?.data.confidence||0);d.ocrLanguage=lang;
+    await new Promise((resolve,reject)=>{const r=tx("readwrite").put(d);r.onsuccess=resolve;r.onerror=()=>reject(r.error)});done++;
+   }catch(err){failed++;}
+   status.textContent="已完成 "+(i+1)+"/"+docs.length+" · 成功 "+done+" · 失败 "+failed;
+  }
+  renderDocs();status.textContent="批量识别完成：成功 "+done+" 份，失败 "+failed+" 份。识别文字已保存在本机，可在文档搜索框中检索。";
+ }catch(err){status.textContent="批量识别未能启动："+(err.message||"请检查网络后重试。")}
+ finally{if(worker)try{await worker.terminate()}catch(_){}batchOcrRunning=false;button.disabled=false;button.textContent="重新批量识别"}
+});
 refreshToolSelects();
