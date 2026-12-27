@@ -139,8 +139,51 @@ area.querySelectorAll("[data-convertimage]").forEach(b=>b.onclick=()=>{const sel
 
 area.querySelectorAll("[data-open]").forEach(b=>b.onclick=()=>{const d=visible.find(x=>x.id==b.dataset.open);downloadBlob(d.blob,d.name.replace(/\.[^.]+$/,"")+".jpg")});area.querySelectorAll("[data-del]").forEach(b=>b.onclick=()=>{if(confirm("确定删除这份本地文件？")){const r=tx("readwrite").delete(Number(b.dataset.del));r.onsuccess=renderDocs}});area.querySelectorAll("[data-rename]").forEach(b=>b.onclick=()=>{const d=visible.find(x=>x.id==b.dataset.rename),name=prompt("输入新的文件名称",d.name);if(name?.trim()){d.name=name.trim();const r=tx("readwrite").put(d);r.onsuccess=renderDocs}})}}
 $("#searchDocs")?.addEventListener("input",renderDocs);
-async function ensureTesseract(){if(window.Tesseract)return window.Tesseract;await new Promise((resolve,reject)=>{const s=document.createElement("script");s.src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js";s.onload=resolve;s.onerror=reject;document.head.append(s)});return window.Tesseract}
-$("#runOcr")?.addEventListener("click",async()=>{if(!currentImage)return;const b=$("#runOcr");b.disabled=true;b.textContent="正在识别…";try{const T=await ensureTesseract();const result=await T.recognize($("#canvas"),$("#ocrLang")?.value||"chi_sim+eng",{logger:m=>{if(m.status==="recognizing text")b.textContent="识别中 "+Math.round(m.progress*100)+"%"}});ocrText=result.data.text||"";$("#ocrResult").value=ocrText;$("#ocrResultWrap").classList.remove("hidden");b.textContent="识别完成（保存时一并保存）"}catch(err){alert("OCR 加载或识别失败，请检查网络后重试。");b.textContent="识别文字"}finally{b.disabled=false}});
+async function ensureTesseract(){if(window.Tesseract)return window.Tesseract;await new Promise((resolve,reject)=>{const s=document.createElement("script");s.src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js";s.onload=resolve;s.onerror=()=>reject(Error("OCR组件下载失败"));document.head.append(s)});return window.Tesseract}
+function makeOcrCanvases(source){
+ const maxSide=3000,scale=Math.min(2.5,maxSide/Math.max(source.width,source.height),Math.max(1,1800/Math.max(1,Math.max(source.width,source.height)))||1);
+ const w=Math.max(1,Math.round(source.width*scale)),h=Math.max(1,Math.round(source.height*scale));
+ const base=document.createElement("canvas");base.width=w;base.height=h;
+ const ctx=base.getContext("2d",{willReadFrequently:true});ctx.imageSmoothingEnabled=true;ctx.imageSmoothingQuality="high";ctx.drawImage(source,0,0,w,h);
+ const data=ctx.getImageData(0,0,w,h),pixels=data.data,hist=new Uint32Array(256),gray=new Uint8Array(w*h);
+ for(let i=0,j=0;i<pixels.length;i+=4,j++){const v=Math.max(0,Math.min(255,Math.round(.299*pixels[i]+.587*pixels[i+1]+.114*pixels[i+2])));gray[j]=v;hist[v]++}
+ let total=gray.length,sum=0;for(let i=0;i<256;i++)sum+=i*hist[i];
+ let sumB=0,wB=0,maxVariance=-1,threshold=160;
+ for(let t=0;t<256;t++){wB+=hist[t];if(!wB)continue;const wF=total-wB;if(!wF)break;sumB+=t*hist[t];const between=wB*wF*Math.pow(sumB/wB-(sum-sumB)/wF,2);if(between>maxVariance){maxVariance=between;threshold=t}}
+ const enhanced=document.createElement("canvas");enhanced.width=w;enhanced.height=h;const ectx=enhanced.getContext("2d");const out=ectx.createImageData(w,h);
+ for(let j=0,i=0;j<gray.length;j++,i+=4){const v=gray[j];const contrast=Math.max(0,Math.min(255,(v-128)*1.28+128));out.data[i]=out.data[i+1]=out.data[i+2]=contrast;out.data[i+3]=255}
+ ectx.putImageData(out,0,0);
+ const binary=document.createElement("canvas");binary.width=w;binary.height=h;const bctx=binary.getContext("2d"),bd=bctx.createImageData(w,h);
+ for(let j=0,i=0;j<gray.length;j++,i+=4){const v=gray[j]>threshold?255:0;bd.data[i]=bd.data[i+1]=bd.data[i+2]=v;bd.data[i+3]=255}
+ bctx.putImageData(bd,0,0);
+ return [enhanced,binary];
+}
+async function exportOcrWord(){
+ const text=$("#ocrResult").value.trim();if(!text){alert("没有可导出的识别文字。");return}
+ try{const lib=await loadDocx(),children=[new lib.Paragraph({children:[new lib.TextRun({text:currentName.replace(/\.[^.]+$/,""),bold:true,size:28})]})];
+ text.split(/\r?\n/).forEach(line=>children.push(new lib.Paragraph({children:[new lib.TextRun({text:line||" "})]})));
+ const doc=new lib.Document({sections:[{properties:{page:{margin:{top:900,right:900,bottom:900,left:900}}},children}]});
+ downloadBlob(await lib.Packer.toBlob(doc),(currentName.replace(/\.[^.]+$/,"")||"OCR识别结果")+"-识别文字.docx");
+ }catch(err){alert("Word导出失败："+(err.message||"请检查网络后重试"))}
+}
+$("#downloadOcrTxt")?.addEventListener("click",()=>{const text=$("#ocrResult").value;if(!text.trim()){alert("没有可导出的识别文字。");return}downloadBlob(new Blob(["\\ufeff"+text],{type:"text/plain;charset=utf-8"}),(currentName.replace(/\.[^.]+$/,"")||"OCR识别结果")+".txt")});
+$("#downloadOcrWord")?.addEventListener("click",exportOcrWord);
+$("#runOcr")?.addEventListener("click",async()=>{
+ if(!currentImage)return;const b=$("#runOcr"),lang=$("#ocrLang")?.value||"chi_sim+eng",isRussian=lang.includes("rus");
+ b.disabled=true;b.textContent="准备高精度识别…";
+ let worker=null;
+ try{
+  const T=await ensureTesseract(),canvases=makeOcrCanvases($("#canvas"));
+  worker=await T.createWorker(lang,T.OEM.LSTM_ONLY,{logger:m=>{if(m.status==="recognizing text")b.textContent="识别中 "+Math.round(m.progress*100)+"%";else if(m.status==="loading language traineddata")b.textContent="加载语言模型 "+Math.round((m.progress||0)*100)+"%"} ,langPath:isRussian?"https://tessdata.projectnaptha.com/4.0.0_best":"https://tessdata.projectnaptha.com/4.0.0",gzip:true});
+  await worker.setParameters({preserve_interword_spaces:"1",tessedit_pageseg_mode:T.PSM.AUTO});
+  let best=null;
+  for(let i=0;i<canvases.length;i++){b.textContent="正在优化识别 "+(i+1)+"/"+canvases.length;const result=await worker.recognize(canvases[i]);if(!best||((result.data.confidence||0)>(best.data.confidence||0)))best=result}
+  ocrText=best?.data.text||"";$("#ocrResult").value=ocrText;$("#ocrResultWrap").classList.remove("hidden");
+  const confidence=Math.round(best?.data.confidence||0);$("#ocrConfidence").textContent="识别置信度："+confidence+"%"+(confidence<75?"（建议检查文字并手动修正）":"");
+  b.textContent="识别完成";
+ }catch(err){console.error(err);alert("OCR加载或识别失败："+(err.message||"请检查网络后重试。"));b.textContent="识别文字"}
+ finally{if(worker)try{await worker.terminate()}catch(_){}b.disabled=false}
+});
 $("#saveOcr")?.addEventListener("click",()=>{ocrText=$("#ocrResult").value;alert("文字已暂存，点击“保存到本机”即可连同扫描图片保存。")});
 $("#backup")?.addEventListener("click",()=>{tx().getAll().onsuccess=e=>{const docs=e.target.result;Promise.all(docs.map(d=>new Promise(resolve=>{const fr=new FileReader();fr.onload=()=>resolve({...d,blobData:fr.result,blob:undefined});fr.onerror=()=>resolve(null);fr.readAsDataURL(d.blob)}))).then(rows=>{const payload={format:"zhisao-backup-v1",created:new Date().toISOString(),documents:rows.filter(Boolean)};downloadBlob(new Blob([JSON.stringify(payload)],{type:"application/json"}),"zhisao-ai-backup.json")})}});
 $("#restore")?.addEventListener("change",e=>{const f=e.target.files[0];if(!f)return;const fr=new FileReader();fr.onload=()=>{try{const data=JSON.parse(fr.result);if(data.format!=="zhisao-backup-v1"||!Array.isArray(data.documents))throw Error();let n=0;const store=tx("readwrite");data.documents.forEach(d=>{const raw=atob(d.blobData.split(",")[1]),arr=new Uint8Array(raw.length);for(let i=0;i<raw.length;i++)arr[i]=raw.charCodeAt(i);const blob=new Blob([arr],{type:d.blobData.match(/^data:([^;]+)/)?.[1]||"image/jpeg"});store.add({name:d.name,blob,created:d.created||Date.now(),category:d.category||"恢复文件",ocrText:d.ocrText||""});n++});store.transaction.oncomplete=()=>{renderDocs();alert("恢复完成："+n+" 份文件。")}}catch(err){alert("备份文件格式不正确或已损坏。")}};fr.readAsText(f);e.target.value=""});
