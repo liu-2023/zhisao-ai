@@ -292,8 +292,9 @@ async function openPdfWorkspace(id){
    const controls=document.createElement("div");controls.className="pdf-page-controls";
    const up=document.createElement("button");up.textContent="↑ 上移";up.disabled=pos===0;
    const down=document.createElement("button");down.textContent="↓ 下移";down.disabled=pos===pdfWorkspacePages.length-1;
+   const remove=document.createElement("button");remove.textContent="删除页";remove.disabled=pdfWorkspacePages.length===1;remove.onclick=()=>removePdfPage(pos);
    up.onclick=()=>movePdfPage(pos,-1);down.onclick=()=>movePdfPage(pos,1);
-   controls.append(up,down);tile.append(img,label,controls);area.append(tile);
+   controls.append(up,down,remove);tile.append(img,label,controls);area.append(tile);
   }
   const status=$("#pdfStatus");status.textContent="正在管理："+d.name+"（调整顺序后点击“保存页面顺序并导出”）";
   let actions=$("#pdf-workspace-actions");if(!actions){actions=document.createElement("div");actions.id="pdf-workspace-actions";actions.className="pdf-actions";$("#pdfDocuments").prepend(actions)}
@@ -301,6 +302,7 @@ async function openPdfWorkspace(id){
   $("#savePdfOrder").onclick=()=>exportReorderedPdf();$("#cancelPdfOrder").onclick=()=>{pdfWorkspaceId=null;pdfWorkspacePages=[];actions.remove();renderPdfDocs()};
  }catch(err){alert("无法打开PDF："+(err.message||"文件可能已加密或损坏。"))}
 }
+function removePdfPage(index){if(pdfWorkspacePages.length<=1)return;if(!confirm("从导出副本中删除这一页？原始PDF不会被修改。"))return;pdfWorkspacePages.splice(index,1);openPdfWorkspace(pdfWorkspaceId)}
 function movePdfPage(index,delta){
  const next=index+delta;if(next<0||next>=pdfWorkspacePages.length)return;
  [pdfWorkspacePages[index],pdfWorkspacePages[next]]=[pdfWorkspacePages[next],pdfWorkspacePages[index]];
@@ -389,15 +391,25 @@ $("#exportOcrPpt")?.addEventListener("click",async()=>{
 });
 $("#convertPdfWord")?.addEventListener("click",async()=>{
  const id=$("#pdfWordDoc").value;if(!id){alert("请先选择 PDF。");return}
- try{const d=await getPdf(id),pdfjs=await loadPdfJs(),pdf=await pdfjs.getDocument({data:await d.blob.arrayBuffer()}).promise,lib=await loadDocx(),children=[];
-  for(let n=1;n<=pdf.numPages;n++){const page=await pdf.getPage(n),content=await page.getTextContent(),line=content.items.map(x=>x.str).join(" ").trim();if(line)children.push(new lib.Paragraph({children:[new lib.TextRun({text:line})]}))}
-  if(!children.length)throw Error("该 PDF 没有可直接提取的文字，可能是扫描图片版。请先逐页 OCR；扫描版转 Word OCR 正在后续完善。");
+ const button=$("#convertPdfWord");button.disabled=true;button.textContent="正在提取 PDF…";let worker=null;
+ try{const d=await getPdf(id),pdfjs=await loadPdfJs(),pdf=await pdfjs.getDocument({data:await d.blob.arrayBuffer()}).promise,lib=await loadDocx(),children=[],pageTexts=[];
+  for(let n=1;n<=pdf.numPages;n++){const page=await pdf.getPage(n),content=await page.getTextContent(),line=content.items.map(x=>x.str).join(" ").trim();pageTexts.push(line)}
+  if(pageTexts.some(x=>x.length>0)){pageTexts.forEach((line,i)=>{if(line)children.push(new lib.Paragraph({children:[new lib.TextRun({text:line})]}));if(i<pageTexts.length-1)children.push(new lib.Paragraph({children:[new lib.TextRun({text:" "})],pageBreakBefore:true}))})}
+  else{
+   button.textContent="扫描版逐页 OCR…";const T=await ensureTesseract(),lang=$("#ocrLang")?.value||"chi_sim+eng",isRussian=lang.includes("rus");
+   worker=await T.createWorker(lang,T.OEM.LSTM_ONLY,{logger:m=>{button.textContent=m.status==="recognizing text"?"逐页识别 "+Math.round(m.progress*100)+"%":m.status==="loading language traineddata"?"加载语言模型…":"扫描版 OCR 中…"},langPath:isRussian?"https://tessdata.projectnaptha.com/4.0.0_best":"https://tessdata.projectnaptha.com/4.0.0",gzip:true});
+   for(let n=1;n<=pdf.numPages;n++){button.textContent="扫描版 OCR "+n+"/"+pdf.numPages;const page=await pdf.getPage(n),viewport=page.getViewport({scale:Math.min(2.2,4000/Math.max(page.view[2],page.view[3]))}),canvas=document.createElement("canvas");canvas.width=Math.round(viewport.width);canvas.height=Math.round(viewport.height);await page.render({canvasContext:canvas.getContext("2d"),viewport}).promise;const result=await worker.recognize(canvas);children.push(new lib.Paragraph({children:[new lib.TextRun({text:"第 "+n+" 页"})]}));(result.data.text||"").split(/\r?\n/).forEach(line=>children.push(new lib.Paragraph({children:[new lib.TextRun({text:line||" "})]})));canvas.width=canvas.height=1}
+  }
+  if(!children.length)throw Error("没有识别到可转换的文字。");
   const doc=new lib.Document({sections:[{children}]});downloadBlob(await lib.Packer.toBlob(doc),pdfBase(d.name)+"-可编辑文字.docx");
  }catch(err){alert("PDF转Word失败："+err.message)}
+ finally{if(worker)try{await worker.terminate()}catch(_){}button.disabled=false;button.textContent="提取文字并转 Word"}
 });
 $("#wordToPdfFile")?.addEventListener("change",async e=>{
- const file=e.target.files?.[0];if(!file)return;
- try{const mammoth=await loadScriptOnce("https://cdn.jsdelivr.net/npm/mammoth@1.8.0/mammoth.browser.min.js","mammoth"),result=await mammoth.extractRawText({arrayBuffer:await file.arrayBuffer()}),jsPDF=await loadScriptOnce("https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js","jspdf"),pdf=new jsPDF.jsPDF(),lines=pdf.splitTextToSize(result.value||" ",180);let y=18;for(const line of lines){if(y>280){pdf.addPage();y=18}pdf.text(line,15,y);y+=7}pdf.save(fileBase(file.name)+".pdf")}
- catch(err){alert("Word转PDF失败："+(err.message||"请重试"))}e.target.value="";
+ const file=e.target.files?.[0];if(!file)return;const win=window.open("","_blank");
+ if(!win){alert("请允许弹出窗口后重新选择 DOCX。");e.target.value="";return}
+ try{const mammoth=await loadScriptOnce("https://cdn.jsdelivr.net/npm/mammoth@1.8.0/mammoth.browser.min.js","mammoth"),result=await mammoth.convertToHtml({arrayBuffer:await file.arrayBuffer()}),safe=result.value||"<p>（文档为空）</p>";
+  win.document.open();win.document.write("<!doctype html><html lang='zh-CN'><meta charset='utf-8'><title>"+escapeHtml(fileBase(file.name))+"</title><style>body{font-family:'Microsoft YaHei',Arial,sans-serif;line-height:1.75;margin:18mm;color:#222}img{max-width:100%}table{border-collapse:collapse;width:100%}td,th{border:1px solid #aaa;padding:6px}@media print{body{margin:15mm}}</style><body>"+safe+"<script>window.onload=()=>setTimeout(()=>window.print(),400)<\\/script></body></html>");win.document.close();
+ }catch(err){win.close();alert("Word转PDF失败："+(err.message||"请重试"))}e.target.value="";
 });
 refreshToolSelects();
