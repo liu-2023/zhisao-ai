@@ -12,8 +12,18 @@ async function batchSave(files){if(!db)return;let done=0;for(const file of files
 function sourceSize(source){return {width:source.naturalWidth||source.width,height:source.naturalHeight||source.height}}
 function applyCurrentFilter(canvas){
  if(filter==="original")return;
- const ctx=canvas.getContext("2d",{willReadFrequently:true}),d=ctx.getImageData(0,0,canvas.width,canvas.height),a=d.data;
- for(let i=0;i<a.length;i+=4){let v=.299*a[i]+.587*a[i+1]+.114*a[i+2];if(filter==="gray"){a[i]=a[i+1]=a[i+2]=v}else if(filter==="bw"){v=v>155?255:Math.max(0,v-20);a[i]=a[i+1]=a[i+2]=v}else{v=Math.max(0,Math.min(255,(v-128)*1.35+128));a[i]=a[i+1]=a[i+2]=v}}
+ const ctx=canvas.getContext("2d",{willReadFrequently:true}),w=canvas.width,h=canvas.height,d=ctx.getImageData(0,0,w,h),a=d.data;
+ if(filter==="sharpen"){
+  const src=new Uint8ClampedArray(a),k=[0,-1,0,-1,5,-1,0,-1,0];
+  for(let y=1;y<h-1;y++)for(let x=1;x<w-1;x++)for(let c=0;c<3;c++){let sum=0;for(let ky=-1;ky<=1;ky++)for(let kx=-1;kx<=1;kx++)sum+=src[((y+ky)*w+x+kx)*4+c]*k[(ky+1)*3+kx+1];a[(y*w+x)*4+c]=Math.max(0,Math.min(255,sum))}
+ }else{
+  for(let i=0;i<a.length;i+=4){let v=.299*a[i]+.587*a[i+1]+.114*a[i+2];
+   if(filter==="gray"){a[i]=a[i+1]=a[i+2]=v}
+   else if(filter==="bw"){v=v>155?255:Math.max(0,v-20);a[i]=a[i+1]=a[i+2]=v}
+   else if(filter==="shadow"){v=Math.max(0,Math.min(255,(v-105)*1.9+150));a[i]=a[i+1]=a[i+2]=v}
+   else{v=Math.max(0,Math.min(255,(v-128)*1.35+128));a[i]=a[i+1]=a[i+2]=v}
+  }
+ }
  ctx.putImageData(d,0,0);
 }
 function buildFullCanvas(){
@@ -322,3 +332,72 @@ $("#mergePdfs")?.addEventListener("click",async()=>{
  }catch(err){alert("合并失败："+(err.message||"文件可能已加密或损坏。"))}
 });
 const originalDbReady=request.onsuccess;
+
+
+/* Local document tools: QR/barcode, signatures, watermark copies, Office exports and PDF/DOCX conversion. */
+function refreshToolSelects(){
+ if(!db)return;tx().getAll().onsuccess=e=>{
+  const docs=e.target.result,opts='<option value="">选择本机文档</option>'+docs.map(d=>'<option value="'+d.id+'">'+escapeHtml(d.name)+'</option>').join('');
+  ["qrDoc","watermarkDoc"].forEach(id=>{const el=$("#"+id);if(el){const old=el.value;el.innerHTML=opts;if(old)el.value=old}});
+  const pdfsSelect=$("#pdfWordDoc");if(pdfsSelect){const old=pdfsSelect.value;ptx().getAll().onsuccess=ev=>{pdfsSelect.innerHTML='<option value="">选择已导入 PDF</option>'+ev.target.result.map(d=>'<option value="'+d.id+'">'+escapeHtml(d.name)+'</option>').join('');if(old)pdfsSelect.value=old}}
+ }
+}
+const _renderDocs=renderDocs;
+renderDocs=function(){_renderDocs();refreshToolSelects()};
+$("#openScanner")?.addEventListener("click",()=>{window.scrollTo({top:$("#actions")?.offsetTop||0,behavior:"smooth"});$("#camera")?.click()});
+$("#openEnhance")?.addEventListener("click",()=>{document.querySelector("#editor")?.scrollIntoView({behavior:"smooth",block:"center"})});
+$("#readQr")?.addEventListener("click",async()=>{
+ const id=$("#qrDoc").value;if(!id){$("#qrResult").textContent="请先选择文档";return}
+ try{
+  if(!("BarcodeDetector"in window))throw Error("当前浏览器暂不支持本地条码识别，请使用最新版 Chrome 或 Edge。");
+  const d=await getDoc(id),bitmap=await createImageBitmap(d.blob),detector=new BarcodeDetector({formats:["qr_code","code_128","code_39","ean_13","ean_8","upc_a","upc_e","itf","data_matrix","pdf417","aztec"]}),codes=await detector.detect(bitmap);bitmap.close?.();
+  $("#qrResult").textContent=codes.length?codes.map(x=>x.format+": "+x.rawValue).join("\n"):"没有检测到二维码或条形码";
+ }catch(err){$("#qrResult").textContent=err.message||"识别失败"}
+});
+const sig=$("#signaturePad"),sigCtx=sig?.getContext("2d");let sigDrawing=false,sigHasInk=false;
+if(sigCtx){sigCtx.lineWidth=5;sigCtx.lineCap="round";sigCtx.lineJoin="round";sigCtx.strokeStyle="#14243a";
+ const pos=e=>{const r=sig.getBoundingClientRect();return {x:(e.clientX-r.left)*sig.width/r.width,y:(e.clientY-r.top)*sig.height/r.height}};
+ sig.addEventListener("pointerdown",e=>{sigDrawing=true;sigHasInk=true;sig.setPointerCapture(e.pointerId);const p=pos(e);sigCtx.beginPath();sigCtx.moveTo(p.x,p.y)});
+ sig.addEventListener("pointermove",e=>{if(!sigDrawing)return;const p=pos(e);sigCtx.lineTo(p.x,p.y);sigCtx.stroke()});
+ ["pointerup","pointercancel","lostpointercapture"].forEach(ev=>sig.addEventListener(ev,()=>sigDrawing=false));
+}
+$("#clearSignature")?.addEventListener("click",()=>{sigCtx?.clearRect(0,0,sig.width,sig.height);sigHasInk=false});
+$("#saveSignature")?.addEventListener("click",()=>{if(!sigHasInk){alert("请先手写签名。");return}sig.toBlob(blob=>downloadBlob(blob,"智扫AI-电子签名.png"),"image/png")});
+$("#applyWatermark")?.addEventListener("click",async()=>{
+ const id=$("#watermarkDoc").value,label=$("#watermarkText").value.trim();if(!id||!label){alert("请选择文档并输入水印文字。");return}
+ try{const d=await getDoc(id),bitmap=await createImageBitmap(d.blob),c=document.createElement("canvas");c.width=bitmap.width;c.height=bitmap.height;const ctx=c.getContext("2d");ctx.drawImage(bitmap,0,0);bitmap.close?.();
+  const size=Math.max(22,Math.round(c.width/24));ctx.save();ctx.globalAlpha=.22;ctx.fillStyle="#8b1e1e";ctx.font="bold "+size+"px sans-serif";ctx.translate(c.width/2,c.height/2);ctx.rotate(-Math.PI/7);ctx.textAlign="center";ctx.fillText(label,0,0,c.width*.85);ctx.restore();
+  c.toBlob(blob=>{const r=tx("readwrite").add({name:fileBase(d.name)+"-水印.jpg",blob,created:Date.now(),category:d.category||"未分类",ocrText:d.ocrText||"",width:c.width,height:c.height});r.onsuccess=()=>{renderDocs();alert("已生成带水印副本，原件未修改。")}},"image/jpeg",.96);
+ }catch(err){alert("水印添加失败："+(err.message||"请重试"))}
+});
+async function loadScriptOnce(src,globalName){
+ if(window[globalName])return window[globalName];
+ const existing=document.querySelector('script[data-lib="'+globalName+'"]');
+ if(existing){await new Promise((res,rej)=>{existing.addEventListener("load",res,{once:true});existing.addEventListener("error",rej,{once:true})});return window[globalName]}
+ await new Promise((resolve,reject)=>{const s=document.createElement("script");s.src=src;s.dataset.lib=globalName;s.onload=resolve;s.onerror=()=>reject(Error("组件下载失败："+globalName));document.head.append(s)});
+ if(!window[globalName])throw Error("组件初始化失败："+globalName);return window[globalName];
+}
+$("#exportOcrExcel")?.addEventListener("click",async()=>{
+ const textValue=$("#ocrResult")?.value||ocrText;if(!textValue.trim()){alert("请先在扫描工作区运行 OCR。");return}
+ try{const XLSX=await loadScriptOnce("https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js","XLSX"),rows=textValue.split(/\r?\n/).filter(x=>x.trim()).map(x=>x.includes("\t")?x.split("\t"):[x]);const wb=XLSX.utils.book_new();XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet(rows),"识别结果");XLSX.writeFile(wb,(fileBase(currentName)||"OCR结果")+".xlsx")}
+ catch(err){alert("Excel生成失败："+err.message)}
+});
+$("#exportOcrPpt")?.addEventListener("click",async()=>{
+ const textValue=$("#ocrResult")?.value||ocrText;if(!textValue.trim()){alert("请先在扫描工作区运行 OCR。");return}
+ try{const pptxgen=await loadScriptOnce("https://cdn.jsdelivr.net/npm/pptxgenjs@3.12.0/dist/pptxgen.bundle.js","pptxgen"),pptx=new pptxgen();pptx.layout="LAYOUT_WIDE";const lines=textValue.split(/\r?\n/).filter(x=>x.trim()),chunks=[];for(let i=0;i<lines.length;i+=8)chunks.push(lines.slice(i,i+8));chunks.forEach((chunk,i)=>{const slide=pptx.addSlide();slide.addText(fileBase(currentName)+" · "+(i+1),{x:.5,y:.3,w:12,h:.5,fontSize:22,bold:true});slide.addText(chunk.join("\n"),{x:.7,y:1.1,w:11.8,h:5.6,fontSize:17,breakLine:false,fit:"shrink"})});await pptx.writeFile({fileName:(fileBase(currentName)||"OCR结果")+".pptx"})}
+ catch(err){alert("PPT生成失败："+err.message)}
+});
+$("#convertPdfWord")?.addEventListener("click",async()=>{
+ const id=$("#pdfWordDoc").value;if(!id){alert("请先选择 PDF。");return}
+ try{const d=await getPdf(id),pdfjs=await loadPdfJs(),pdf=await pdfjs.getDocument({data:await d.blob.arrayBuffer()}).promise,lib=await loadDocx(),children=[];
+  for(let n=1;n<=pdf.numPages;n++){const page=await pdf.getPage(n),content=await page.getTextContent(),line=content.items.map(x=>x.str).join(" ").trim();if(line)children.push(new lib.Paragraph({children:[new lib.TextRun({text:line})]}))}
+  if(!children.length)throw Error("该 PDF 没有可直接提取的文字，可能是扫描图片版。请先逐页 OCR；扫描版转 Word OCR 正在后续完善。");
+  const doc=new lib.Document({sections:[{children}]});downloadBlob(await lib.Packer.toBlob(doc),pdfBase(d.name)+"-可编辑文字.docx");
+ }catch(err){alert("PDF转Word失败："+err.message)}
+});
+$("#wordToPdfFile")?.addEventListener("change",async e=>{
+ const file=e.target.files?.[0];if(!file)return;
+ try{const mammoth=await loadScriptOnce("https://cdn.jsdelivr.net/npm/mammoth@1.8.0/mammoth.browser.min.js","mammoth"),result=await mammoth.extractRawText({arrayBuffer:await file.arrayBuffer()}),jsPDF=await loadScriptOnce("https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js","jspdf"),pdf=new jsPDF.jsPDF(),lines=pdf.splitTextToSize(result.value||" ",180);let y=18;for(const line of lines){if(y>280){pdf.addPage();y=18}pdf.text(line,15,y);y+=7}pdf.save(fileBase(file.name)+".pdf")}
+ catch(err){alert("Word转PDF失败："+(err.message||"请重试"))}e.target.value="";
+});
+refreshToolSelects();
