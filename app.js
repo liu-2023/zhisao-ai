@@ -340,7 +340,7 @@ const originalDbReady=request.onsuccess;
 function refreshToolSelects(){
  if(!db)return;tx().getAll().onsuccess=e=>{
   const docs=e.target.result,opts='<option value="">选择本机文档</option>'+docs.map(d=>'<option value="'+d.id+'">'+escapeHtml(d.name)+'</option>').join('');
-  ["qrDoc","watermarkDoc","bookDoc"].forEach(id=>{const el=$("#"+id);if(el){const old=el.value;el.innerHTML=opts;if(old)el.value=old}});
+  ["qrDoc","watermarkDoc","bookDoc","idFrontDoc","idBackDoc"].forEach(id=>{const el=$("#"+id);if(el){const old=el.value;el.innerHTML=opts;if(old)el.value=old}});
   const pdfsSelect=$("#pdfWordDoc");if(pdfsSelect){const old=pdfsSelect.value;ptx().getAll().onsuccess=ev=>{pdfsSelect.innerHTML='<option value="">选择已导入 PDF</option>'+ev.target.result.map(d=>'<option value="'+d.id+'">'+escapeHtml(d.name)+'</option>').join('');if(old)pdfsSelect.value=old}}
  }
 }
@@ -413,6 +413,31 @@ $("#wordToPdfFile")?.addEventListener("change",async e=>{
  }catch(err){win.close();alert("Word转PDF失败："+(err.message||"请重试"))}e.target.value="";
 });
 
+/* ID card print sheet: A4 PDF with the standard physical card dimensions. */
+$("#makeIdPdf")?.addEventListener("click",async()=>{
+ const frontId=$("#idFrontDoc").value,backId=$("#idBackDoc").value,status=$("#idPdfStatus"),button=$("#makeIdPdf");
+ if(!frontId||!backId){status.textContent="请选择身份证正面和反面两张图片。";return}
+ if(frontId===backId){status.textContent="正面和反面不能选择同一张图片。";return}
+ button.disabled=true;status.textContent="正在生成 A4 打印文件…";
+ try{
+  const [front,back]=await Promise.all([getDoc(frontId),getDoc(backId)]),lib=await loadPdfLib();
+  const pdf=await lib.PDFDocument.create(),page=pdf.addPage([595.28,841.89]);
+  const cardW=85.6*72/25.4,cardH=54*72/25.4,x=(595.28-cardW)/2;
+  async function placeCard(doc,y,label){
+   const bytes=await doc.blob.arrayBuffer(),img=doc.blob.type==="image/png"?await pdf.embedPng(bytes):await pdf.embedJpg(bytes);
+   const scale=Math.min(cardW/img.width,cardH/img.height),w=img.width*scale,h=img.height*scale;
+   page.drawText(label,{x,y:y+cardH+12,size:10});
+   page.drawRectangle({x,y,width:cardW,height:cardH,borderWidth:.6,borderColor:lib.rgb(.65,.65,.65)});
+   page.drawImage(img,{x:x+(cardW-w)/2,y:y+(cardH-h)/2,width:w,height:h});
+  }
+  await placeCard(front,555,"身份证正面 · 实际尺寸 85.6 × 54 mm");
+  await placeCard(back,310,"身份证反面 · 实际尺寸 85.6 × 54 mm");
+  page.drawText("打印时请选择“实际大小 / 100%”，不要选择适合页面。",{x:48,y:245,size:10,color:lib.rgb(.25,.25,.25)});
+  const bytes=await pdf.save();downloadBlob(new Blob([bytes],{type:"application/pdf"}),"身份证正反面-A4打印.pdf");
+  status.textContent="已生成 A4 PDF。打印请选择 100% / 实际大小；若图片未先裁边，卡片内会留白。";
+ }catch(err){status.textContent="生成失败："+(err.message||"请检查所选图片格式")}
+ finally{button.disabled=false}
+});
 /* Book spread splitter: create two full-resolution local page images without changing the source. */
 $("#splitBook")?.addEventListener("click",async()=>{
  const id=$("#bookDoc").value,status=$("#bookSplitStatus"),button=$("#splitBook");
