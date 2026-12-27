@@ -1,15 +1,38 @@
-const $=s=>document.querySelector(s);let db,currentImage=null,currentName="",rotation=0,filter="original",ocrText="";
+const $=s=>document.querySelector(s);let db,currentImage=null,workingSource=null,currentName="",rotation=0,filter="original",ocrText="";
 const request=indexedDB.open("zhisao-ai-local",3);
 request.onupgradeneeded=e=>{db=e.target.result;if(!db.objectStoreNames.contains("docs"))db.createObjectStore("docs",{keyPath:"id",autoIncrement:true});if(!db.objectStoreNames.contains("pdfs"))db.createObjectStore("pdfs",{keyPath:"id",autoIncrement:true})};
 request.onsuccess=e=>{db=e.target.result;renderDocs();renderPdfDocs()};
 request.onerror=()=>alert("本地数据库无法打开，请使用最新版 Chrome 或 Edge。");
 function tx(mode="readonly"){return db.transaction("docs",mode).objectStore("docs")}
 function ptx(mode="readonly"){return db.transaction("pdfs",mode).objectStore("pdfs")}
-function loadFile(file){if(!file)return;currentName=file.name||"扫描文件";rotation=0;filter="original";ocrText="";const img=new Image();img.onload=()=>{currentImage=img;$("#filename").textContent=currentName;$("#editor").classList.remove("hidden");draw();window.scrollTo({top:$("#editor").offsetTop-80,behavior:"smooth"})};img.onerror=()=>alert("图片读取失败，请换一张图片。");img.src=URL.createObjectURL(file)}
+function loadFile(file){if(!file)return;currentName=file.name||"扫描文件";rotation=0;filter="original";ocrText="";workingSource=null;const img=new Image();img.onload=()=>{currentImage=img;$("#filename").textContent=currentName;$("#editor").classList.remove("hidden");draw();window.scrollTo({top:$("#editor").offsetTop-80,behavior:"smooth"})};img.onerror=()=>alert("图片读取失败，请换一张图片。");img.src=URL.createObjectURL(file)}
 $("#camera").onchange=e=>{loadFile(e.target.files[0]);e.target.value=""};
 $("#picker").onchange=e=>{const files=[...e.target.files];if(files.length>1){batchSave(files);e.target.value="";return}loadFile(files[0]);e.target.value=""};
 async function batchSave(files){if(!db)return;let done=0;for(const file of files){if(!file.type.startsWith("image/"))continue;await new Promise(resolve=>{const r=tx("readwrite").add({name:file.name,blob:file,created:Date.now(),category:"未分类",ocrText:""});r.onsuccess=()=>{done++;resolve()};r.onerror=()=>resolve()})}renderDocs();alert("批量导入完成，已保存 "+done+" 张图片到本机。")}
-function draw(){if(!currentImage)return;const c=$("#canvas"),ctx=c.getContext("2d");let w=currentImage.naturalWidth,h=currentImage.naturalHeight;if(rotation%180)[w,h]=[h,w];const scale=Math.min(1,1800/Math.max(w,h));c.width=Math.round(w*scale);c.height=Math.round(h*scale);ctx.save();ctx.translate(c.width/2,c.height/2);ctx.rotate(rotation*Math.PI/180);const dw=Math.round(currentImage.naturalWidth*scale),dh=Math.round(currentImage.naturalHeight*scale);ctx.drawImage(currentImage,-dw/2,-dh/2,dw,dh);ctx.restore();if(filter!=="original"){const d=ctx.getImageData(0,0,c.width,c.height),a=d.data;for(let i=0;i<a.length;i+=4){let v=.299*a[i]+.587*a[i+1]+.114*a[i+2];if(filter==="gray"){a[i]=a[i+1]=a[i+2]=v}else if(filter==="bw"){v=v>155?255:Math.max(0,v-20);a[i]=a[i+1]=a[i+2]=v}else{v=Math.max(0,Math.min(255,(v-128)*1.35+128));a[i]=a[i+1]=a[i+2]=v}}ctx.putImageData(d,0,0)}}
+function sourceSize(source){return {width:source.naturalWidth||source.width,height:source.naturalHeight||source.height}}
+function applyCurrentFilter(canvas){
+ if(filter==="original")return;
+ const ctx=canvas.getContext("2d",{willReadFrequently:true}),d=ctx.getImageData(0,0,canvas.width,canvas.height),a=d.data;
+ for(let i=0;i<a.length;i+=4){let v=.299*a[i]+.587*a[i+1]+.114*a[i+2];if(filter==="gray"){a[i]=a[i+1]=a[i+2]=v}else if(filter==="bw"){v=v>155?255:Math.max(0,v-20);a[i]=a[i+1]=a[i+2]=v}else{v=Math.max(0,Math.min(255,(v-128)*1.35+128));a[i]=a[i+1]=a[i+2]=v}}
+ ctx.putImageData(d,0,0);
+}
+function buildFullCanvas(){
+ const source=workingSource||currentImage;if(!source)return null;
+ const size=sourceSize(source),limit=Math.min(1,8000/Math.max(size.width,size.height),Math.sqrt(40000000/(size.width*size.height)));
+ const w=Math.max(1,Math.round(size.width*limit)),h=Math.max(1,Math.round(size.height*limit));
+ const out=document.createElement("canvas");out.width=rotation%180?h:w;out.height=rotation%180?w:h;
+ const ctx=out.getContext("2d",{willReadFrequently:true});ctx.save();ctx.translate(out.width/2,out.height/2);ctx.rotate(rotation*Math.PI/180);
+ ctx.imageSmoothingEnabled=true;ctx.imageSmoothingQuality="high";ctx.drawImage(source,-w/2,-h/2,w,h);ctx.restore();applyCurrentFilter(out);return out;
+}
+function draw(){
+ const source=workingSource||currentImage;if(!source)return;
+ const size=sourceSize(source),c=$("#canvas"),ctx=c.getContext("2d");
+ let w=size.width,h=size.height;if(rotation%180)[w,h]=[h,w];
+ const scale=Math.min(1,1800/Math.max(w,h));c.width=Math.max(1,Math.round(w*scale));c.height=Math.max(1,Math.round(h*scale));
+ ctx.clearRect(0,0,c.width,c.height);ctx.save();ctx.translate(c.width/2,c.height/2);ctx.rotate(rotation*Math.PI/180);
+ ctx.imageSmoothingEnabled=true;ctx.imageSmoothingQuality="high";
+ ctx.drawImage(source,-size.width*scale/2,-size.height*scale/2,size.width*scale,size.height*scale);ctx.restore();applyCurrentFilter(c);
+}
 document.querySelectorAll("[data-filter]").forEach(b=>b.onclick=()=>{filter=b.dataset.filter;document.querySelectorAll("[data-filter]").forEach(x=>x.classList.toggle("selected",x===b));draw()});
 
 async function loadOpenCV(){
@@ -34,7 +57,7 @@ function orderCorners(points){
 $("#autoCrop")?.addEventListener("click",async()=>{
  const button=$("#autoCrop");if(!currentImage)return;
  button.disabled=true;button.textContent="正在检测纸张…";
- let src,gray,blur,edges,contours,hierarchy,approx,best;
+ let src,fullSrc,gray,blur,edges,contours,hierarchy,approx,best;
  try{
   const cv=await loadOpenCV(),canvas=$("#canvas");
   src=cv.imread(canvas);gray=new cv.Mat();blur=new cv.Mat();edges=new cv.Mat();contours=new cv.MatVector();hierarchy=new cv.Mat();
@@ -53,25 +76,28 @@ $("#autoCrop")?.addEventListener("click",async()=>{
   }
   if(!best)throw Error("没有检测到清晰的四边形纸张边缘");
   const pts=[];for(let i=0;i<4;i++)pts.push({x:best.data32S[i*2],y:best.data32S[i*2+1]});
-  const p=orderCorners(pts),width=Math.max(Math.hypot(p[2].x-p[3].x,p[2].y-p[3].y),Math.hypot(p[1].x-p[0].x,p[1].y-p[0].y));
+  const fullCanvas=buildFullCanvas();if(!fullCanvas)throw Error("无法生成高清处理图像");
+  const scaleX=fullCanvas.width/canvas.width,scaleY=fullCanvas.height/canvas.height;
+  const p=orderCorners(pts).map(q=>({x:q.x*scaleX,y:q.y*scaleY}));
+  fullSrc=cv.imread(fullCanvas);
+  const width=Math.max(Math.hypot(p[2].x-p[3].x,p[2].y-p[3].y),Math.hypot(p[1].x-p[0].x,p[1].y-p[0].y));
   const height=Math.max(Math.hypot(p[1].x-p[2].x,p[1].y-p[2].y),Math.hypot(p[0].x-p[3].x,p[0].y-p[3].y));
   const outW=Math.max(1,Math.round(width)),outH=Math.max(1,Math.round(height));
   const from=cv.matFromArray(4,1,cv.CV_32FC2,[p[0].x,p[0].y,p[1].x,p[1].y,p[2].x,p[2].y,p[3].x,p[3].y]);
   const to=cv.matFromArray(4,1,cv.CV_32FC2,[0,0,outW-1,0,outW-1,outH-1,0,outH-1]);
   const transform=cv.getPerspectiveTransform(from,to),warped=new cv.Mat();
-  cv.warpPerspective(src,warped,transform,new cv.Size(outW,outH),cv.INTER_CUBIC,cv.BORDER_REPLICATE);
+  cv.warpPerspective(fullSrc,warped,transform,new cv.Size(outW,outH),cv.INTER_CUBIC,cv.BORDER_REPLICATE);
   const resultCanvas=document.createElement("canvas");resultCanvas.width=outW;resultCanvas.height=outH;cv.imshow(resultCanvas,warped);
-  const display=$("#canvas"),ctx=display.getContext("2d");const scale=Math.min(1,1800/Math.max(outW,outH));
-  display.width=Math.round(outW*scale);display.height=Math.round(outH*scale);ctx.drawImage(resultCanvas,0,0,display.width,display.height);
+  workingSource=resultCanvas;
   from.delete();to.delete();transform.delete();warped.delete();best.delete();
-  rotation=0;filter="original";document.querySelectorAll("[data-filter]").forEach(x=>x.classList.toggle("selected",x.dataset.filter==="original"));
-  button.textContent="矫正完成";
+  rotation=0;filter="original";document.querySelectorAll("[data-filter]").forEach(x=>x.classList.toggle("selected",x.dataset.filter==="original"));draw();
+  button.textContent="高清矫正完成";
  }catch(err){alert("自动裁边未成功："+(err.message||"请尝试让纸张四角完整入镜，并保持背景与纸张有明显反差。"));button.textContent="自动裁边 / 透视矫正"}
- finally{[src,gray,blur,edges,contours,hierarchy,approx,best].forEach(x=>{if(x){try{x.delete()}catch(_){}}});button.disabled=false}
+ finally{[src,fullSrc,gray,blur,edges,contours,hierarchy,approx,best].forEach(x=>{if(x){try{x.delete()}catch(_){}}});button.disabled=false}
 });
 
 $("#rotate").onclick=()=>{rotation=(rotation+90)%360;draw()};$("#closeEditor").onclick=()=>$("#editor").classList.add("hidden");
-$("#save").onclick=()=>{$("#canvas").toBlob(blob=>{if(!blob){alert("图片处理失败。");return}const r=tx("readwrite").add({name:currentName,blob,created:Date.now(),category:"未分类",ocrText});r.onsuccess=()=>{renderDocs();$("#editor").classList.add("hidden");alert("已保存到本机。")};r.onerror=()=>alert("保存失败，请检查浏览器存储空间。")},"image/jpeg",.92)};
+$("#save").onclick=()=>{const output=buildFullCanvas();if(!output){alert("图片处理失败。");return}output.toBlob(blob=>{if(!blob){alert("图片处理失败。");return}const r=tx("readwrite").add({name:currentName,blob,created:Date.now(),category:"未分类",ocrText,width:output.width,height:output.height});r.onsuccess=()=>{renderDocs();$("#editor").classList.add("hidden");alert("高清原尺寸扫描件已保存到本机。")};r.onerror=()=>alert("保存失败，请检查浏览器存储空间。")},"image/jpeg",.96)};
 function escapeHtml(s){return String(s||"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]))}
 function downloadBlob(blob,name){const a=document.createElement("a"),u=URL.createObjectURL(blob);a.href=u;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(u),1500)}
 
@@ -141,7 +167,7 @@ area.querySelectorAll("[data-open]").forEach(b=>b.onclick=()=>{const d=visible.f
 $("#searchDocs")?.addEventListener("input",renderDocs);
 async function ensureTesseract(){if(window.Tesseract)return window.Tesseract;await new Promise((resolve,reject)=>{const s=document.createElement("script");s.src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js";s.onload=resolve;s.onerror=()=>reject(Error("OCR组件下载失败"));document.head.append(s)});return window.Tesseract}
 function makeOcrCanvases(source){
- const maxSide=3000,scale=Math.min(2.5,maxSide/Math.max(source.width,source.height),Math.max(1,1800/Math.max(1,Math.max(source.width,source.height)))||1);
+ const maxSide=4000,scale=Math.min(2.5,maxSide/Math.max(source.width,source.height));
  const w=Math.max(1,Math.round(source.width*scale)),h=Math.max(1,Math.round(source.height*scale));
  const base=document.createElement("canvas");base.width=w;base.height=h;
  const ctx=base.getContext("2d",{willReadFrequently:true});ctx.imageSmoothingEnabled=true;ctx.imageSmoothingQuality="high";ctx.drawImage(source,0,0,w,h);
@@ -173,7 +199,7 @@ $("#runOcr")?.addEventListener("click",async()=>{
  b.disabled=true;b.textContent="准备高精度识别…";
  let worker=null;
  try{
-  const T=await ensureTesseract(),canvases=makeOcrCanvases($("#canvas"));
+  const T=await ensureTesseract(),ocrSource=buildFullCanvas(),canvases=makeOcrCanvases(ocrSource);
   worker=await T.createWorker(lang,T.OEM.LSTM_ONLY,{logger:m=>{if(m.status==="recognizing text")b.textContent="识别中 "+Math.round(m.progress*100)+"%";else if(m.status==="loading language traineddata")b.textContent="加载语言模型 "+Math.round((m.progress||0)*100)+"%"} ,langPath:isRussian?"https://tessdata.projectnaptha.com/4.0.0_best":"https://tessdata.projectnaptha.com/4.0.0",gzip:true});
   await worker.setParameters({preserve_interword_spaces:"1",tessedit_pageseg_mode:T.PSM.AUTO});
   let best=null;
