@@ -30,3 +30,14 @@
  #toolbox .tool-nav-icon{width:19px;height:19px}
  #toolbox .tool-card{padding:12px}
 }
+
+/* Mobile-first toolbox navigation */
+@media(max-width:700px){
+ #toolbox{margin-top:12px}
+ #toolbox .tool-layout{display:flex;flex-direction:column;gap:10px}
+ #toolbox .tool-sidebar{position:static;top:auto;display:flex;flex-direction:row;flex-wrap:nowrap;gap:6px;max-height:none;max-width:100%;overflow-x:auto;overflow-y:hidden;padding:7px;scrollbar-width:thin;-webkit-overflow-scrolling:touch}
+ #toolbox .tool-nav-item{flex:0 0 auto;width:auto;min-height:40px;white-space:nowrap;padding:8px 11px;font-size:12px}
+ #toolbox .tool-nav-icon{width:20px;height:20px}
+ #toolbox .tool-workspace{width:100%}
+ #toolbox .tool-card{min-height:0;padding:14px}
+}
