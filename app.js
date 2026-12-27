@@ -349,7 +349,7 @@ const originalDbReady=request.onsuccess;
 function refreshToolSelects(){
  if(!db)return;tx().getAll().onsuccess=e=>{
   const docs=e.target.result,opts='<option value="">选择本机文档</option>'+docs.map(d=>'<option value="'+d.id+'">'+escapeHtml(d.name)+'</option>').join('');
-  ["qrDoc","watermarkDoc","bookDoc","idFrontDoc","idBackDoc"].forEach(id=>{const el=$("#"+id);if(el){const old=el.value;el.innerHTML=opts;if(old)el.value=old}});
+  ["qrDoc","watermarkDoc","bookDoc","idFrontDoc","idBackDoc","idOcrFront","idOcrBack"].forEach(id=>{const el=$("#"+id);if(el){const old=el.value;el.innerHTML=opts;if(old)el.value=old}});
   const pdfsSelect=$("#pdfWordDoc");if(pdfsSelect){const old=pdfsSelect.value;ptx().getAll().onsuccess=ev=>{pdfsSelect.innerHTML='<option value="">选择已导入 PDF</option>'+ev.target.result.map(d=>'<option value="'+d.id+'">'+escapeHtml(d.name)+'</option>').join('');if(old)pdfsSelect.value=old}}
  }
 }
@@ -498,3 +498,39 @@ $("#batchOcr")?.addEventListener("click",async()=>{
  finally{if(worker)try{await worker.terminate()}catch(_){}batchOcrRunning=false;button.disabled=false;button.textContent="重新批量识别"}
 });
 refreshToolSelects();
+
+/* Local ID-card OCR: extract visible fields from front/back images; never persist extracted identity data. */
+function parseChineseIdCard(frontText,backText){
+ const clean=s=>(s||"").replace(/[：:]/g,":").replace(/[|丨]/g,"1").replace(/\s+/g," ").trim();
+ const f=clean(frontText),b=clean(backText),all=f+"\n"+b;
+ const find=(re)=>{const m=all.match(re);return m?m[1].trim():"未识别"};
+ const idMatch=(f.match(/[0-9]{17}[0-9Xx]/)||b.match(/[0-9]{17}[0-9Xx]/)||[])[0]||"未识别";
+ const validId=idMatch!=="未识别"&&(()=>{const weights=[7,9,10,5,8,4,2,1,6,3,7,9,10,5,8,4,2],codes="10X98765432";let sum=0;for(let i=0;i<17;i++)sum+=Number(idMatch[i])*weights[i];return codes[sum%11]===idMatch[17].toUpperCase()})();
+ const date=f.match(/(?:出生)?[^0-9]{0,8}(19\d{2}|20\d{2})[年./ -]?(0?[1-9]|1[0-2])[月./ -]?(0?[1-9]|[12]\d|3[01])/);
+ const validity=(b.match(/(20\d{2}[.年/-]\s?\d{1,2}[.月/-]\s?\d{1,2}日?\s?[-至到]+\s?(?:20\d{2}|长期)[.年/-]?\s?\d{0,2}[.月/-]?\s?\d{0,2}日?)/)||[])[1]||"未识别";
+ const issuer=find(/(?:签发机关|签发)\s*[:：]?\s*([\u4e00-\u9fa5]{2,20}(?:公安局|分局|派出所))/);
+ const address=find(/(?:住址)\s*[:：]?\s*([\u4e00-\u9fa5A-Za-z0-9省市区县乡镇村路街道号室栋单元-]{8,70})/);
+ const name=find(/(?:姓名)\s*[:：]?\s*([\u4e00-\u9fa5]{2,5})/);
+ const sex=find(/(?:性别)\s*[:：]?\s*(男|女)/);
+ const nation=find(/(?:民族)\s*[:：]?\s*([\u4e00-\u9fa5]{1,5})/);
+ const dob=date?date[1]+"年"+date[2]+"月"+date[3]+"日":find(/(?:出生)\s*[:：]?\s*([0-9年月日.\/ -]{8,14})/);
+ return ["姓名："+name,"性别："+sex,"民族："+nation,"出生日期："+dob,"住址："+address,"公民身份号码："+(validId?idMatch:"识别到疑似号码："+idMatch+"（校验未通过，请核对）"),"签发机关："+issuer,"有效期限："+validity].join("\n");
+}
+$("#runIdOcr")?.addEventListener("click",async()=>{
+ const frontId=$("#idOcrFront")?.value,backId=$("#idOcrBack")?.value,button=$("#runIdOcr"),status=$("#idOcrStatus"),output=$("#idOcrResult");
+ if(!frontId||!backId){status.textContent="请分别选择身份证人像面和国徽面图片。";return}
+ if(frontId===backId){status.textContent="正反面不能选择同一张图片。";return}
+ button.disabled=true;output.value="";let worker=null;
+ try{
+  status.textContent="正在读取本机图片并加载中文识别模型…";
+  const [front,back]=await Promise.all([getDoc(frontId),getDoc(backId)]);if(!front||!back)throw Error("所选图片不存在，请重新选择。");
+  const T=await ensureTesseract();worker=await T.createWorker("chi_sim+eng",T.OEM.LSTM_ONLY,{logger:m=>{if(m.status==="loading language traineddata")status.textContent="加载中文模型 "+Math.round((m.progress||0)*100)+"%";else if(m.status==="recognizing text")status.textContent="正在识别证件文字… "+Math.round((m.progress||0)*100)+"%"},langPath:"https://tessdata.projectnaptha.com/4.0.0",gzip:true});
+  await worker.setParameters({preserve_interword_spaces:"1",tessedit_pageseg_mode:T.PSM.AUTO});
+  async function recognize(doc){const bitmap=await createImageBitmap(doc.blob);const canvas=document.createElement("canvas");canvas.width=bitmap.width;canvas.height=bitmap.height;canvas.getContext("2d").drawImage(bitmap,0,0);bitmap.close?.();const variants=makeOcrCanvases(canvas);let best=null;for(const v of variants){const result=await worker.recognize(v);if(!best||(result.data.confidence||0)>(best.data.confidence||0))best=result;v.width=v.height=1}canvas.width=canvas.height=1;return best?.data.text||""}
+  status.textContent="正在识别人像面…";const frontText=await recognize(front);status.textContent="正在识别国徽面…";const backText=await recognize(back);
+  output.value=parseChineseIdCard(frontText,backText)+"\n\n—— 人像面 OCR 原文 ——\n"+frontText+"\n—— 国徽面 OCR 原文 ——\n"+backText;
+  status.textContent="识别完成。结果仅在当前页面显示，没有写入文档库；请逐项人工核对。";
+ }catch(err){status.textContent="识别失败："+(err.message||"请检查图片清晰度和网络连接。")}
+ finally{if(worker)try{await worker.terminate()}catch(_){}button.disabled=false}
+});
+$("#copyIdOcr")?.addEventListener("click",async()=>{const value=$("#idOcrResult")?.value||"";if(!value){$("#idOcrStatus").textContent="没有可复制的识别结果。";return}try{await navigator.clipboard.writeText(value);$("#idOcrStatus").textContent="已复制识别结果。"}catch(_){$("#idOcrResult").select();$("#idOcrStatus").textContent="请使用浏览器复制快捷键复制选中文字。"}});
