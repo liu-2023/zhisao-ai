@@ -340,7 +340,7 @@ const originalDbReady=request.onsuccess;
 function refreshToolSelects(){
  if(!db)return;tx().getAll().onsuccess=e=>{
   const docs=e.target.result,opts='<option value="">选择本机文档</option>'+docs.map(d=>'<option value="'+d.id+'">'+escapeHtml(d.name)+'</option>').join('');
-  ["qrDoc","watermarkDoc"].forEach(id=>{const el=$("#"+id);if(el){const old=el.value;el.innerHTML=opts;if(old)el.value=old}});
+  ["qrDoc","watermarkDoc","bookDoc"].forEach(id=>{const el=$("#"+id);if(el){const old=el.value;el.innerHTML=opts;if(old)el.value=old}});
   const pdfsSelect=$("#pdfWordDoc");if(pdfsSelect){const old=pdfsSelect.value;ptx().getAll().onsuccess=ev=>{pdfsSelect.innerHTML='<option value="">选择已导入 PDF</option>'+ev.target.result.map(d=>'<option value="'+d.id+'">'+escapeHtml(d.name)+'</option>').join('');if(old)pdfsSelect.value=old}}
  }
 }
@@ -413,6 +413,28 @@ $("#wordToPdfFile")?.addEventListener("change",async e=>{
  }catch(err){win.close();alert("Word转PDF失败："+(err.message||"请重试"))}e.target.value="";
 });
 
+/* Book spread splitter: create two full-resolution local page images without changing the source. */
+$("#splitBook")?.addEventListener("click",async()=>{
+ const id=$("#bookDoc").value,status=$("#bookSplitStatus"),button=$("#splitBook");
+ if(!id){status.textContent="请先选择已保存的书籍照片。";return}
+ button.disabled=true;status.textContent="正在拆分高清页面…";
+ try{
+  const d=await getDoc(id),bitmap=await createImageBitmap(d.blob),vertical=$("#bookSplitDirection").value==="vertical";
+  const mid=Math.floor((vertical?bitmap.width:bitmap.height)/2);
+  if(mid<100)throw Error("图片尺寸太小，无法可靠拆分。");
+  const crops=vertical?[{x:0,y:0,w:mid,h:bitmap.height,label:"左页"},{x:mid,y:0,w:bitmap.width-mid,h:bitmap.height,label:"右页"}]:[{x:0,y:0,w:bitmap.width,h:mid,label:"上页"},{x:0,y:mid,w:bitmap.width,h:bitmap.height-mid,label:"下页"}];
+  for(const part of crops){
+   const canvas=document.createElement("canvas");canvas.width=part.w;canvas.height=part.h;
+   canvas.getContext("2d").drawImage(bitmap,part.x,part.y,part.w,part.h,0,0,part.w,part.h);
+   const blob=await new Promise(resolve=>canvas.toBlob(resolve,"image/jpeg",.96));
+   if(!blob)throw Error("页面图像生成失败。");
+   await new Promise((resolve,reject)=>{const r=tx("readwrite").add({name:fileBase(d.name)+"-"+part.label+".jpg",blob,created:Date.now(),category:"书籍拆分页",ocrText:"",width:part.w,height:part.h});r.onsuccess=resolve;r.onerror=()=>reject(r.error)});
+   canvas.width=canvas.height=1;
+  }
+  bitmap.close?.();renderDocs();status.textContent="完成：已生成两张独立高清页面，原始照片保持不变。";
+ }catch(err){status.textContent="拆分失败："+(err.message||"请重试")}
+ finally{button.disabled=false}
+});
 /* Batch OCR: process saved images sequentially and persist text locally. */
 let batchOcrRunning=false;
 $("#batchOcr")?.addEventListener("click",async()=>{
