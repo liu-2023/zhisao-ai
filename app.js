@@ -16,6 +16,14 @@ function applyCurrentFilter(canvas){
  if(filter==="sharpen"){
   const src=new Uint8ClampedArray(a),k=[0,-1,0,-1,5,-1,0,-1,0];
   for(let y=1;y<h-1;y++)for(let x=1;x<w-1;x++)for(let c=0;c<3;c++){let sum=0;for(let ky=-1;ky<=1;ky++)for(let kx=-1;kx<=1;kx++)sum+=src[((y+ky)*w+x+kx)*4+c]*k[(ky+1)*3+kx+1];a[(y*w+x)*4+c]=Math.max(0,Math.min(255,sum))}
+ }else if(filter==="exam"){
+  // Otsu-derived paper cleanup: neutralize colored paper and lift faint background while retaining mid-tone print.
+  const hist=new Uint32Array(256);let total=0,sum=0;
+  for(let i=0;i<a.length;i+=4){const v=Math.max(0,Math.min(255,Math.round(.299*a[i]+.587*a[i+1]+.114*a[i+2])));hist[v]++;total++;sum+=v}
+  let sumB=0,wB=0,maxVariance=-1,threshold=165;
+  for(let t=0;t<256;t++){wB+=hist[t];if(!wB)continue;const wF=total-wB;if(!wF)break;sumB+=t*hist[t];const mB=sumB/wB,mF=(sum-sumB)/wF,variance=wB*wF*(mB-mF)*(mB-mF);if(variance>maxVariance){maxVariance=variance;threshold=t}}
+  const low=Math.max(25,threshold-58),high=Math.min(250,threshold+48);
+  for(let i=0;i<a.length;i+=4){const gray=.299*a[i]+.587*a[i+1]+.114*a[i+2];let v=gray<=low?0:gray>=high?255:Math.round((gray-low)*255/(high-low));a[i]=a[i+1]=a[i+2]=v}
  }else{
   for(let i=0;i<a.length;i+=4){let v=.299*a[i]+.587*a[i+1]+.114*a[i+2];
    if(filter==="gray"){a[i]=a[i+1]=a[i+2]=v}
