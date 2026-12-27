@@ -33,14 +33,14 @@ function orderCorners(points){
 $("#autoCrop")?.addEventListener("click",async()=>{
  const button=$("#autoCrop");if(!currentImage)return;
  button.disabled=true;button.textContent="正在检测纸张…";
- let src,gray,blur,edges,contours,hierarchy,approx;
+ let src,gray,blur,edges,contours,hierarchy,approx,best;
  try{
   const cv=await loadOpenCV(),canvas=$("#canvas");
   src=cv.imread(canvas);gray=new cv.Mat();blur=new cv.Mat();edges=new cv.Mat();contours=new cv.MatVector();hierarchy=new cv.Mat();
   cv.cvtColor(src,gray,cv.COLOR_RGBA2GRAY);cv.GaussianBlur(gray,blur,new cv.Size(5,5),0);
   cv.Canny(blur,edges,55,160);const kernel=cv.Mat.ones(3,3,cv.CV_8U);cv.dilate(edges,edges,kernel);kernel.delete();
   cv.findContours(edges,contours,hierarchy,cv.RETR_LIST,cv.CHAIN_APPROX_SIMPLE);
-  let best=null,bestArea=0;
+  let bestArea=0;
   for(let i=0;i<contours.size();i++){
    const cnt=contours.get(i),peri=cv.arcLength(cnt,true),poly=new cv.Mat();
    cv.approxPolyDP(cnt,poly,0.02*peri,true);
@@ -51,7 +51,7 @@ $("#autoCrop")?.addEventListener("click",async()=>{
    cnt.delete();if(poly)poly.delete();
   }
   if(!best)throw Error("没有检测到清晰的四边形纸张边缘");
-  const pts=[];for(let i=0;i<4;i++)pts.push({x:best.intAt(i,0),y:best.intAt(i,1)});
+  const pts=[];for(let i=0;i<4;i++)pts.push({x:best.data32S[i*2],y:best.data32S[i*2+1]});
   const p=orderCorners(pts),width=Math.max(Math.hypot(p[2].x-p[3].x,p[2].y-p[3].y),Math.hypot(p[1].x-p[0].x,p[1].y-p[0].y));
   const height=Math.max(Math.hypot(p[1].x-p[2].x,p[1].y-p[2].y),Math.hypot(p[0].x-p[3].x,p[0].y-p[3].y));
   const outW=Math.max(1,Math.round(width)),outH=Math.max(1,Math.round(height));
@@ -66,7 +66,7 @@ $("#autoCrop")?.addEventListener("click",async()=>{
   rotation=0;filter="original";document.querySelectorAll("[data-filter]").forEach(x=>x.classList.toggle("selected",x.dataset.filter==="original"));
   button.textContent="矫正完成";
  }catch(err){alert("自动裁边未成功："+(err.message||"请尝试让纸张四角完整入镜，并保持背景与纸张有明显反差。"));button.textContent="自动裁边 / 透视矫正"}
- finally{[src,gray,blur,edges,contours,hierarchy,approx].forEach(x=>{if(x&&!x.isDeleted())x.delete()});button.disabled=false}
+ finally{[src,gray,blur,edges,contours,hierarchy,approx,best].forEach(x=>{if(x){try{x.delete()}catch(_){}}});button.disabled=false}
 });
 
 $("#rotate").onclick=()=>{rotation=(rotation+90)%360;draw()};$("#closeEditor").onclick=()=>$("#editor").classList.add("hidden");
