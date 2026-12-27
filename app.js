@@ -96,10 +96,14 @@ async function exportWord(id,mode){
    if(!d.ocrText?.trim()){alert("这份文档还没有OCR文字。请先打开图片进行文字识别并保存，再导出可编辑Word。");return}
    d.ocrText.split(/\r?\n/).forEach(line=>children.push(new lib.Paragraph({children:[new lib.TextRun({text:line||" "})]})));
   }else{
-   const bytes=new Uint8Array(await d.blob.arrayBuffer()),bitmap=await createImageBitmap(d.blob);
+   const bitmap=await createImageBitmap(d.blob);
    const scale=Math.min(1,560/bitmap.width,720/bitmap.height),width=Math.max(1,Math.round(bitmap.width*scale)),height=Math.max(1,Math.round(bitmap.height*scale));
-   const mime=d.blob.type||"image/jpeg",type=mime.includes("png")?"png":mime.includes("gif")?"gif":mime.includes("bmp")?"bmp":"jpg";
-   children.push(new lib.Paragraph({children:[new lib.ImageRun({data:bytes,transformation:{width,height},type})]}));bitmap.close?.();
+   const imageCanvas=document.createElement("canvas");imageCanvas.width=width;imageCanvas.height=height;
+   imageCanvas.getContext("2d").drawImage(bitmap,0,0,width,height);bitmap.close?.();
+   const pngBlob=await new Promise(resolve=>imageCanvas.toBlob(resolve,"image/png"));
+   if(!pngBlob)throw Error("图片转换为Word格式失败");
+   const bytes=new Uint8Array(await pngBlob.arrayBuffer());
+   children.push(new lib.Paragraph({children:[new lib.ImageRun({data:bytes,transformation:{width,height},type:"png"})]}));
   }
   const doc=new lib.Document({sections:[{properties:{page:{margin:{top:720,right:720,bottom:720,left:720}}},children}]});
   const blob=await lib.Packer.toBlob(doc);downloadBlob(blob,fileBase(d.name)+(mode==="text"?"-可编辑文字.docx":"-图片版.docx"));
