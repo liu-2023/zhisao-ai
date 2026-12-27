@@ -1,9 +1,9 @@
 const $=s=>document.querySelector(s);let db,currentImage=null,currentName="",rotation=0,filter="original",ocrText="";
-const request=indexedDB.open("zhisao-ai-local",2);
-request.onupgradeneeded=e=>{db=e.target.result;if(!db.objectStoreNames.contains("docs"))db.createObjectStore("docs",{keyPath:"id",autoIncrement:true})};
-request.onsuccess=e=>{db=e.target.result;renderDocs()};
+const request=indexedDB.open("zhisao-ai-local",3);
+request.onupgradeneeded=e=>{db=e.target.result;if(!db.objectStoreNames.contains("docs"))db.createObjectStore("docs",{keyPath:"id",autoIncrement:true});if(!db.objectStoreNames.contains("pdfs"))db.createObjectStore("pdfs",{keyPath:"id",autoIncrement:true})};
+request.onsuccess=e=>{db=e.target.result;renderDocs();renderPdfDocs()};
 request.onerror=()=>alert("本地数据库无法打开，请使用最新版 Chrome 或 Edge。");
-function tx(mode="readonly"){return db.transaction("docs",mode).objectStore("docs")}
+function tx(mode="readonly"){return db.transaction("docs",mode).objectStore("docs")}\nfunction ptx(mode="readonly"){return db.transaction("pdfs",mode).objectStore("pdfs")}
 function loadFile(file){if(!file)return;currentName=file.name||"扫描文件";rotation=0;filter="original";ocrText="";const img=new Image();img.onload=()=>{currentImage=img;$("#filename").textContent=currentName;$("#editor").classList.remove("hidden");draw();window.scrollTo({top:$("#editor").offsetTop-80,behavior:"smooth"})};img.onerror=()=>alert("图片读取失败，请换一张图片。");img.src=URL.createObjectURL(file)}
 $("#camera").onchange=e=>{loadFile(e.target.files[0]);e.target.value=""};
 $("#picker").onchange=e=>{const files=[...e.target.files];if(files.length>1){batchSave(files);e.target.value="";return}loadFile(files[0]);e.target.value=""};
@@ -145,3 +145,110 @@ $("#backup")?.addEventListener("click",()=>{tx().getAll().onsuccess=e=>{const do
 $("#restore")?.addEventListener("change",e=>{const f=e.target.files[0];if(!f)return;const fr=new FileReader();fr.onload=()=>{try{const data=JSON.parse(fr.result);if(data.format!=="zhisao-backup-v1"||!Array.isArray(data.documents))throw Error();let n=0;const store=tx("readwrite");data.documents.forEach(d=>{const raw=atob(d.blobData.split(",")[1]),arr=new Uint8Array(raw.length);for(let i=0;i<raw.length;i++)arr[i]=raw.charCodeAt(i);const blob=new Blob([arr],{type:d.blobData.match(/^data:([^;]+)/)?.[1]||"image/jpeg"});store.add({name:d.name,blob,created:d.created||Date.now(),category:d.category||"恢复文件",ocrText:d.ocrText||""});n++});store.transaction.oncomplete=()=>{renderDocs();alert("恢复完成："+n+" 份文件。")}}catch(err){alert("备份文件格式不正确或已损坏。")}};fr.readAsText(f);e.target.value=""});
 $("#makePdf").onclick=()=>{tx().getAll().onsuccess=e=>{const docs=e.target.result;if(!docs.length)return;const win=window.open("","_blank");if(!win){alert("请允许弹出窗口后重试。");return}const urls=docs.map(d=>URL.createObjectURL(d.blob));win.document.write('<html><head><title>智扫 AI PDF</title><style>@page{margin:12mm}body{margin:0}section{page-break-after:always;height:270mm;display:flex;align-items:center;justify-content:center}img{max-width:100%;max-height:100%;object-fit:contain}</style></head><body>'+urls.map(u=>`<section><img src="${u}"></section>`).join("")+'<script>window.onload=()=>setTimeout(()=>window.print(),500)<\\/script></body></html>');win.document.close()}};
 if("serviceWorker"in navigator)window.addEventListener("load",()=>navigator.serviceWorker.register("./sw.js").catch(()=>{}));
+
+/* PDF workspace: PDF.js renders locally; pdf-lib edits locally. */
+let pdfJsPromise=null,pdfLibPromise=null,pdfWorkspaceId=null,pdfWorkspacePages=[];
+async function loadPdfJs(){
+ if(window.pdfjsLib)return window.pdfjsLib;
+ if(!pdfJsPromise)pdfJsPromise=new Promise((resolve,reject)=>{
+  const s=document.createElement("script");s.src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js";
+  s.onload=()=>{if(!window.pdfjsLib){reject(Error("PDF预览组件未启动"));return}window.pdfjsLib.GlobalWorkerOptions.workerSrc="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";resolve(window.pdfjsLib)};
+  s.onerror=()=>reject(Error("PDF预览组件下载失败"));document.head.append(s);
+ });
+ return pdfJsPromise;
+}
+async function loadPdfLib(){
+ if(window.PDFLib)return window.PDFLib;
+ if(!pdfLibPromise)pdfLibPromise=new Promise((resolve,reject)=>{
+  const s=document.createElement("script");s.src="https://cdn.jsdelivr.net/npm/pdf-lib@1.17.1/dist/pdf-lib.min.js";
+  s.onload=()=>window.PDFLib?resolve(window.PDFLib):reject(Error("PDF编辑组件未启动"));
+  s.onerror=()=>reject(Error("PDF编辑组件下载失败"));document.head.append(s);
+ });
+ return pdfLibPromise;
+}
+function pdfBase(name){return (name||"PDF文档").replace(/\.pdf$/i,"")||"PDF文档"}
+function getPdf(id){return new Promise((resolve,reject)=>{const r=ptx().get(Number(id));r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error)})}
+function allPdfs(){return new Promise((resolve,reject)=>{const r=ptx().getAll();r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error)})}
+async function importPdfs(files){
+ const status=$("#pdfStatus");status.textContent="正在导入…";
+ for(const file of files){
+  if(file.type!=="application/pdf"&&!/\.pdf$/i.test(file.name))continue;
+  try{
+   const bytes=await file.arrayBuffer(),lib=await loadPdfLib(),pdf=await lib.PDFDocument.load(bytes,{ignoreEncryption:false});
+   const pages=pdf.getPageCount();
+   await new Promise((resolve,reject)=>{const r=ptx("readwrite").add({name:file.name,blob:file,created:Date.now(),pageCount:pages,pageOrder:Array.from({length:pages},(_,i)=>i)});r.onsuccess=resolve;r.onerror=()=>reject(r.error)});
+  }catch(err){alert("导入 "+file.name+" 失败："+(err.message||"文件可能已加密或损坏。"))}
+ }
+ await renderPdfDocs();status.textContent="导入完成";
+}
+async function renderPdfDocs(){
+ if(!db)return;
+ const docs=await allPdfs(),area=$("#pdfDocuments");
+ if(!docs.length){area.innerHTML='<div class="empty"><div>▤</div><b>还没有 PDF 文件</b><p>导入 PDF 后即可管理页面。</p></div>';$("#mergePdfs").disabled=true;return}
+ $("#mergePdfs").disabled=docs.length<2;area.innerHTML="";
+ for(const d of docs){
+  const card=document.createElement("div");card.className="pdf-doc-card";
+  card.innerHTML='<div class="pdf-doc-head"><div><b>'+escapeHtml(d.name)+'</b><small>'+d.pageCount+' 页 · '+new Date(d.created).toLocaleString()+'</small></div><div class="pdf-doc-buttons"><button data-pdf-open="'+d.id+'">管理页面</button><button data-pdf-split="'+d.id+'">拆分成单页</button><button data-pdf-download="'+d.id+'">下载原件</button><button data-pdf-delete="'+d.id+'">删除</button></div></div><div class="pdf-page-grid" id="pdfpages-'+d.id+'"></div>';
+  area.append(card);
+  card.querySelector('[data-pdf-open]').onclick=()=>openPdfWorkspace(d.id);
+  card.querySelector('[data-pdf-split]').onclick=()=>splitPdf(d.id);
+  card.querySelector('[data-pdf-download]').onclick=()=>downloadBlob(d.blob,d.name);
+  card.querySelector('[data-pdf-delete]').onclick=async()=>{if(confirm("确定从本机文档库删除这份 PDF？")){await new Promise(resolve=>{const r=ptx("readwrite").delete(d.id);r.onsuccess=resolve;r.onerror=resolve});if(pdfWorkspaceId===d.id){pdfWorkspaceId=null;pdfWorkspacePages=[]}renderPdfDocs()}};
+ }
+}
+async function openPdfWorkspace(id){
+ try{
+  const d=await getPdf(id);if(!d)return;
+  const pdfjs=await loadPdfJs(),data=await d.blob.arrayBuffer(),pdf=await pdfjs.getDocument({data}).promise;
+  pdfWorkspaceId=id;pdfWorkspacePages=[...(d.pageOrder||Array.from({length:pdf.numPages},(_,i)=>i))];
+  const area=$("#pdfpages-"+id);area.innerHTML="";
+  for(let pos=0;pos<pdfWorkspacePages.length;pos++){
+   const pageNo=pdfWorkspacePages[pos],page=await pdf.getPage(pageNo+1),viewport=page.getViewport({scale:0.42}),canvas=document.createElement("canvas"),ctx=canvas.getContext("2d");
+   canvas.width=Math.round(viewport.width);canvas.height=Math.round(viewport.height);
+   await page.render({canvasContext:ctx,viewport}).promise;
+   const tile=document.createElement("div");tile.className="pdf-page-tile";
+   const img=document.createElement("img");img.src=canvas.toDataURL("image/jpeg",0.78);
+   const label=document.createElement("small");label.textContent="当前顺序第 "+(pos+1)+" 页（原第 "+(pageNo+1)+" 页）";
+   const controls=document.createElement("div");controls.className="pdf-page-controls";
+   const up=document.createElement("button");up.textContent="↑ 上移";up.disabled=pos===0;
+   const down=document.createElement("button");down.textContent="↓ 下移";down.disabled=pos===pdfWorkspacePages.length-1;
+   up.onclick=()=>movePdfPage(pos,-1);down.onclick=()=>movePdfPage(pos,1);
+   controls.append(up,down);tile.append(img,label,controls);area.append(tile);
+  }
+  const status=$("#pdfStatus");status.textContent="正在管理："+d.name+"（调整顺序后点击“保存页面顺序并导出”）";
+  let actions=$("#pdf-workspace-actions");if(!actions){actions=document.createElement("div");actions.id="pdf-workspace-actions";actions.className="pdf-actions";$("#pdfDocuments").prepend(actions)}
+  actions.innerHTML='<button id="savePdfOrder" class="tool">保存页面顺序并导出</button><button id="cancelPdfOrder" class="tool">取消调整</button>';
+  $("#savePdfOrder").onclick=()=>exportReorderedPdf();$("#cancelPdfOrder").onclick=()=>{pdfWorkspaceId=null;pdfWorkspacePages=[];actions.remove();renderPdfDocs()};
+ }catch(err){alert("无法打开PDF："+(err.message||"文件可能已加密或损坏。"))}
+}
+function movePdfPage(index,delta){
+ const next=index+delta;if(next<0||next>=pdfWorkspacePages.length)return;
+ [pdfWorkspacePages[index],pdfWorkspacePages[next]]=[pdfWorkspacePages[next],pdfWorkspacePages[index]];
+ openPdfWorkspace(pdfWorkspaceId);
+}
+async function exportReorderedPdf(){
+ try{
+  const d=await getPdf(pdfWorkspaceId),lib=await loadPdfLib(),src=await lib.PDFDocument.load(await d.blob.arrayBuffer()),out=await lib.PDFDocument.create();
+  const pages=await out.copyPages(src,pdfWorkspacePages);pages.forEach(p=>out.addPage(p));
+  const bytes=await out.save();downloadBlob(new Blob([bytes],{type:"application/pdf"}),pdfBase(d.name)+"-调整顺序.pdf");
+  $("#pdfStatus").textContent="已按当前页面顺序导出（原文件未覆盖）";
+ }catch(err){alert("导出失败："+(err.message||"请重试"))}
+}
+async function splitPdf(id){
+ try{
+  const d=await getPdf(id),lib=await loadPdfLib(),src=await lib.PDFDocument.load(await d.blob.arrayBuffer());
+  for(let i=0;i<src.getPageCount();i++){const out=await lib.PDFDocument.create(),[page]=await out.copyPages(src,[i]);out.addPage(page);const bytes=await out.save();downloadBlob(new Blob([bytes],{type:"application/pdf"}),pdfBase(d.name)+"-第"+(i+1)+"页.pdf");await new Promise(r=>setTimeout(r,120))}
+  $("#pdfStatus").textContent="已拆分 "+src.getPageCount()+" 页；浏览器可能会询问是否允许多个下载。";
+ }catch(err){alert("拆分失败："+(err.message||"请重试"))}
+}
+$("#pdfPicker")?.addEventListener("change",e=>{const files=[...e.target.files];if(files.length)importPdfs(files);e.target.value=""});
+$("#mergePdfs")?.addEventListener("click",async()=>{
+ try{
+  const docs=await allPdfs();if(docs.length<2)return;
+  const lib=await loadPdfLib(),out=await lib.PDFDocument.create();
+  for(const d of docs){const src=await lib.PDFDocument.load(await d.blob.arrayBuffer()),pages=await out.copyPages(src,src.getPageIndices());pages.forEach(p=>out.addPage(p))}
+  const bytes=await out.save();downloadBlob(new Blob([bytes],{type:"application/pdf"}),"智扫AI-合并文档.pdf");
+  $("#pdfStatus").textContent="已合并 "+docs.length+" 份 PDF（按导入顺序）";
+ }catch(err){alert("合并失败："+(err.message||"文件可能已加密或损坏。"))}
+});
+const originalDbReady=request.onsuccess;
