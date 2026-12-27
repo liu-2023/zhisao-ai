@@ -3,7 +3,8 @@ const request=indexedDB.open("zhisao-ai-local",3);
 request.onupgradeneeded=e=>{db=e.target.result;if(!db.objectStoreNames.contains("docs"))db.createObjectStore("docs",{keyPath:"id",autoIncrement:true});if(!db.objectStoreNames.contains("pdfs"))db.createObjectStore("pdfs",{keyPath:"id",autoIncrement:true})};
 request.onsuccess=e=>{db=e.target.result;renderDocs();renderPdfDocs()};
 request.onerror=()=>alert("本地数据库无法打开，请使用最新版 Chrome 或 Edge。");
-function tx(mode="readonly"){return db.transaction("docs",mode).objectStore("docs")}\nfunction ptx(mode="readonly"){return db.transaction("pdfs",mode).objectStore("pdfs")}
+function tx(mode="readonly"){return db.transaction("docs",mode).objectStore("docs")}
+function ptx(mode="readonly"){return db.transaction("pdfs",mode).objectStore("pdfs")}
 function loadFile(file){if(!file)return;currentName=file.name||"扫描文件";rotation=0;filter="original";ocrText="";const img=new Image();img.onload=()=>{currentImage=img;$("#filename").textContent=currentName;$("#editor").classList.remove("hidden");draw();window.scrollTo({top:$("#editor").offsetTop-80,behavior:"smooth"})};img.onerror=()=>alert("图片读取失败，请换一张图片。");img.src=URL.createObjectURL(file)}
 $("#camera").onchange=e=>{loadFile(e.target.files[0]);e.target.value=""};
 $("#picker").onchange=e=>{const files=[...e.target.files];if(files.length>1){batchSave(files);e.target.value="";return}loadFile(files[0]);e.target.value=""};
@@ -231,7 +232,7 @@ async function exportReorderedPdf(){
   const d=await getPdf(pdfWorkspaceId),lib=await loadPdfLib(),src=await lib.PDFDocument.load(await d.blob.arrayBuffer()),out=await lib.PDFDocument.create();
   const pages=await out.copyPages(src,pdfWorkspacePages);pages.forEach(p=>out.addPage(p));
   const bytes=await out.save();downloadBlob(new Blob([bytes],{type:"application/pdf"}),pdfBase(d.name)+"-调整顺序.pdf");
-  $("#pdfStatus").textContent="已按当前页面顺序导出（原文件未覆盖）";
+  d.pageOrder=[...pdfWorkspacePages];await new Promise((resolve,reject)=>{const r=ptx("readwrite").put(d);r.onsuccess=resolve;r.onerror=()=>reject(r.error)});$("#pdfStatus").textContent="页面顺序已保存，并已导出新PDF（原文件保留）";
  }catch(err){alert("导出失败："+(err.message||"请重试"))}
 }
 async function splitPdf(id){
