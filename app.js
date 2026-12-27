@@ -534,3 +534,23 @@ $("#runIdOcr")?.addEventListener("click",async()=>{
  finally{if(worker)try{await worker.terminate()}catch(_){}button.disabled=false}
 });
 $("#copyIdOcr")?.addEventListener("click",async()=>{const value=$("#idOcrResult")?.value||"";if(!value){$("#idOcrStatus").textContent="没有可复制的识别结果。";return}try{await navigator.clipboard.writeText(value);$("#idOcrStatus").textContent="已复制识别结果。"}catch(_){$("#idOcrResult").select();$("#idOcrStatus").textContent="请使用浏览器复制快捷键复制选中文字。"}});
+
+/* Left-side tool navigation: show one workspace at a time. */
+(function setupToolSidebar(){
+ const grid=document.querySelector("#tool-grid-layout .tool-grid"),nav=$("#toolSidebar");
+ if(!grid||!nav||nav.dataset.ready==="1")return;
+ nav.dataset.ready="1";
+ const cards=[...grid.querySelectorAll(".tool-card")];
+ const icons=["▣","▤","▧","▦","▥","⌕","✍","◈","▤","▦","▧","⚙","▣"];
+ function activate(index){
+  cards.forEach((card,i)=>{card.hidden=i!==index;card.classList.toggle("active-tool",i===index)});
+  [...nav.querySelectorAll("button")].forEach((button,i)=>{button.classList.toggle("active",i===index);button.setAttribute("aria-current",i===index?"page":"false")});
+  nav.dataset.active=String(index);
+ }
+ cards.forEach((card,i)=>{
+  const title=card.querySelector("b")?.textContent?.trim()||("功能 "+(i+1));
+  const button=document.createElement("button");button.type="button";button.className="tool-nav-item";button.innerHTML='<span class="tool-nav-icon">'+(icons[i%icons.length])+'</span><span>'+title.replace(/[&<>"]/g,ch=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[ch]))+'</span>';
+  button.addEventListener("click",()=>activate(i));nav.append(button);
+ });
+ if(cards.length)activate(0);
+})();
