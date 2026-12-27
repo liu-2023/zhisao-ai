@@ -73,7 +73,66 @@ $("#rotate").onclick=()=>{rotation=(rotation+90)%360;draw()};$("#closeEditor").o
 $("#save").onclick=()=>{$("#canvas").toBlob(blob=>{if(!blob){alert("图片处理失败。");return}const r=tx("readwrite").add({name:currentName,blob,created:Date.now(),category:"未分类",ocrText});r.onsuccess=()=>{renderDocs();$("#editor").classList.add("hidden");alert("已保存到本机。")};r.onerror=()=>alert("保存失败，请检查浏览器存储空间。")},"image/jpeg",.92)};
 function escapeHtml(s){return String(s||"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]))}
 function downloadBlob(blob,name){const a=document.createElement("a"),u=URL.createObjectURL(blob);a.href=u;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(u),1500)}
-function renderDocs(){if(!db)return;tx().getAll().onsuccess=e=>{const docs=e.target.result;$("#count").textContent=docs.length+" 份";$("#makePdf").disabled=!docs.length;const area=$("#documents"),q=($("#searchDocs")?.value||"").toLowerCase();const visible=docs.filter(d=>(d.name+" "+(d.ocrText||"")+" "+(d.category||"")).toLowerCase().includes(q));if(!visible.length){area.innerHTML='<div class="empty"><div>▤</div><b>没有找到文档</b><p>试试其他关键词，或导入新的扫描图片。</p></div>';return}area.innerHTML="";visible.sort((a,b)=>b.created-a.created).forEach(d=>{const url=URL.createObjectURL(d.blob),el=document.createElement("article");el.className="doc";el.innerHTML=`<img src="${url}"><div class="doc-info"><b title="${escapeHtml(d.name)}">${escapeHtml(d.name)}</b><small>${new Date(d.created).toLocaleString()} · ${escapeHtml(d.category||"未分类")}</small><div class="doc-buttons"><button data-open="${d.id}">下载</button><button data-rename="${d.id}">改名</button><button data-del="${d.id}">删除</button></div>${d.ocrText?'<small class="ocr-ready">已识别文字</small>':''}</div>`;area.append(el)});area.querySelectorAll("[data-open]").forEach(b=>b.onclick=()=>{const d=visible.find(x=>x.id==b.dataset.open);downloadBlob(d.blob,d.name.replace(/\.[^.]+$/,"")+".jpg")});area.querySelectorAll("[data-del]").forEach(b=>b.onclick=()=>{if(confirm("确定删除这份本地文件？")){const r=tx("readwrite").delete(Number(b.dataset.del));r.onsuccess=renderDocs}});area.querySelectorAll("[data-rename]").forEach(b=>b.onclick=()=>{const d=visible.find(x=>x.id==b.dataset.rename),name=prompt("输入新的文件名称",d.name);if(name?.trim()){d.name=name.trim();const r=tx("readwrite").put(d);r.onsuccess=renderDocs}})}}
+
+async function loadDocx(){
+ if(window.docx)return window.docx;
+ if(!window.__docxPromise){
+  window.__docxPromise=new Promise((resolve,reject)=>{
+   const s=document.createElement("script");s.src="https://cdn.jsdelivr.net/npm/docx@8.5.0/build/index.umd.js";
+   s.onload=()=>window.docx?resolve(window.docx):reject(Error("Word组件未能启动"));
+   s.onerror=()=>reject(Error("Word组件下载失败"));document.head.append(s);
+  });
+ }
+ return window.__docxPromise;
+}
+function fileBase(name){return (name||"扫描文档").replace(/\.[^.]+$/,"")||"扫描文档"}
+function getDoc(id){return new Promise((resolve,reject)=>{const r=tx().get(Number(id));r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error)})}
+async function exportWord(id,mode){
+ try{
+  const d=await getDoc(id);if(!d)return;
+  const lib=await loadDocx(),children=[];
+  children.push(new lib.Paragraph({children:[new lib.TextRun({text:fileBase(d.name),bold:true,size:30})]}));
+  if(mode==="text"){
+   if(!d.ocrText?.trim()){alert("这份文档还没有OCR文字。请先打开图片进行文字识别并保存，再导出可编辑Word。");return}
+   d.ocrText.split(/\r?\n/).forEach(line=>children.push(new lib.Paragraph({children:[new lib.TextRun({text:line||" "})]})));
+  }else{
+   const bytes=new Uint8Array(await d.blob.arrayBuffer()),bitmap=await createImageBitmap(d.blob);
+   const scale=Math.min(1,560/bitmap.width,720/bitmap.height),width=Math.max(1,Math.round(bitmap.width*scale)),height=Math.max(1,Math.round(bitmap.height*scale));
+   const mime=d.blob.type||"image/jpeg",type=mime.includes("png")?"png":mime.includes("gif")?"gif":mime.includes("bmp")?"bmp":"jpg";
+   children.push(new lib.Paragraph({children:[new lib.ImageRun({data:bytes,transformation:{width,height},type})]}));bitmap.close?.();
+  }
+  const doc=new lib.Document({sections:[{properties:{page:{margin:{top:720,right:720,bottom:720,left:720}}},children}]});
+  const blob=await lib.Packer.toBlob(doc);downloadBlob(blob,fileBase(d.name)+(mode==="text"?"-可编辑文字.docx":"-图片版.docx"));
+ }catch(err){console.error(err);alert("Word导出失败："+(err.message||"请稍后重试"))}
+}
+async function exportText(id,kind){
+ const d=await getDoc(id);if(!d)return;
+ if(!d.ocrText?.trim()){alert("这份文档还没有识别文字，请先运行OCR并保存。");return}
+ const text=d.ocrText;
+ if(kind==="txt")downloadBlob(new Blob(["\ufeff"+text],{type:"text/plain;charset=utf-8"}),fileBase(d.name)+".txt");
+ else{
+  const html="<!doctype html><html lang='zh-CN'><meta charset='utf-8'><title>"+escapeHtml(fileBase(d.name))+"</title><body><h1>"+escapeHtml(fileBase(d.name))+"</h1><pre style='white-space:pre-wrap;font:16px/1.8 sans-serif'>"+escapeHtml(text)+"</pre></body></html>";
+  downloadBlob(new Blob([html],{type:"text/html;charset=utf-8"}),fileBase(d.name)+".html");
+ }
+}
+async function exportImage(id,format){
+ try{
+  const d=await getDoc(id);if(!d)return;
+  const bitmap=await createImageBitmap(d.blob),canvas=document.createElement("canvas");
+  canvas.width=bitmap.width;canvas.height=bitmap.height;canvas.getContext("2d").drawImage(bitmap,0,0);bitmap.close?.();
+  const mime={jpg:"image/jpeg",png:"image/png",webp:"image/webp"}[format];
+  canvas.toBlob(blob=>{if(!blob){alert("当前浏览器不支持该图片格式。");return}downloadBlob(blob,fileBase(d.name)+"."+format)},mime,0.92);
+ }catch(err){alert("图片转换失败："+(err.message||"请重试"))}
+}
+
+function renderDocs(){if(!db)return;tx().getAll().onsuccess=e=>{const docs=e.target.result;$("#count").textContent=docs.length+" 份";$("#makePdf").disabled=!docs.length;const area=$("#documents"),q=($("#searchDocs")?.value||"").toLowerCase();const visible=docs.filter(d=>(d.name+" "+(d.ocrText||"")+" "+(d.category||"")).toLowerCase().includes(q));if(!visible.length){area.innerHTML='<div class="empty"><div>▤</div><b>没有找到文档</b><p>试试其他关键词，或导入新的扫描图片。</p></div>';return}area.innerHTML="";visible.sort((a,b)=>b.created-a.created).forEach(d=>{const url=URL.createObjectURL(d.blob),el=document.createElement("article");el.className="doc";el.innerHTML=`<img src="${url}"><div class="doc-info"><b title="${escapeHtml(d.name)}">${escapeHtml(d.name)}</b><small>${new Date(d.created).toLocaleString()} · ${escapeHtml(d.category||"未分类")}</small><div class="doc-buttons"><button data-open="${d.id}">下载</button><button data-wordtext="${d.id}">Word文字</button><button data-wordimage="${d.id}">Word图片</button></div><div class="doc-buttons"><button data-txt="${d.id}">TXT</button><button data-html="${d.id}">HTML</button><select data-imageformat="${d.id}" aria-label="图片格式"><option value="png">PNG</option><option value="jpg">JPG</option><option value="webp">WEBP</option></select><button data-convertimage="${d.id}">转图片</button></div><div class="doc-buttons"><button data-rename="${d.id}">改名</button><button data-del="${d.id}">删除</button></div>${d.ocrText?'<small class="ocr-ready">已识别文字</small>':''}</div>`;area.append(el)});
+area.querySelectorAll("[data-wordtext]").forEach(b=>b.onclick=()=>exportWord(b.dataset.wordtext,"text"));
+area.querySelectorAll("[data-wordimage]").forEach(b=>b.onclick=()=>exportWord(b.dataset.wordimage,"image"));
+area.querySelectorAll("[data-txt]").forEach(b=>b.onclick=()=>exportText(b.dataset.txt,"txt"));
+area.querySelectorAll("[data-html]").forEach(b=>b.onclick=()=>exportText(b.dataset.html,"html"));
+area.querySelectorAll("[data-convertimage]").forEach(b=>b.onclick=()=>{const sel=area.querySelector('[data-imageformat="'+b.dataset.convertimage+'"]');exportImage(b.dataset.convertimage,sel.value)});
+
+area.querySelectorAll("[data-open]").forEach(b=>b.onclick=()=>{const d=visible.find(x=>x.id==b.dataset.open);downloadBlob(d.blob,d.name.replace(/\.[^.]+$/,"")+".jpg")});area.querySelectorAll("[data-del]").forEach(b=>b.onclick=()=>{if(confirm("确定删除这份本地文件？")){const r=tx("readwrite").delete(Number(b.dataset.del));r.onsuccess=renderDocs}});area.querySelectorAll("[data-rename]").forEach(b=>b.onclick=()=>{const d=visible.find(x=>x.id==b.dataset.rename),name=prompt("输入新的文件名称",d.name);if(name?.trim()){d.name=name.trim();const r=tx("readwrite").put(d);r.onsuccess=renderDocs}})}}
 $("#searchDocs")?.addEventListener("input",renderDocs);
 async function ensureTesseract(){if(window.Tesseract)return window.Tesseract;await new Promise((resolve,reject)=>{const s=document.createElement("script");s.src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js";s.onload=resolve;s.onerror=reject;document.head.append(s)});return window.Tesseract}
 $("#runOcr")?.addEventListener("click",async()=>{if(!currentImage)return;const b=$("#runOcr");b.disabled=true;b.textContent="正在识别…";try{const T=await ensureTesseract();const result=await T.recognize($("#canvas"),$("#ocrLang")?.value||"chi_sim+eng",{logger:m=>{if(m.status==="recognizing text")b.textContent="识别中 "+Math.round(m.progress*100)+"%"}});ocrText=result.data.text||"";$("#ocrResult").value=ocrText;$("#ocrResultWrap").classList.remove("hidden");b.textContent="识别完成（保存时一并保存）"}catch(err){alert("OCR 加载或识别失败，请检查网络后重试。");b.textContent="识别文字"}finally{b.disabled=false}});
