@@ -8,3 +8,25 @@
 @media(max-width:700px){.tool-grid{grid-template-columns:1fr}.tool-card p{min-height:0}}
 
 #idOcrResult{display:block;width:100%;margin:9px 0;padding:10px;border:1px solid #dce3ec;border-radius:8px;background:#f8fafc;color:#263b55;font:12px/1.7 ui-monospace,monospace;resize:vertical}.tool-card .tool-note{display:block;margin-top:8px}
+
+/* Desktop left navigation for professional tools */
+#toolbox .tool-layout{display:grid;grid-template-columns:220px minmax(0,1fr);gap:16px;align-items:start}
+#toolbox .tool-sidebar{position:sticky;top:84px;display:flex;flex-direction:column;gap:5px;padding:8px;background:#f5f7fb;border:1px solid #e4eaf2;border-radius:12px;max-height:calc(100vh - 105px);overflow:auto}
+#toolbox .tool-nav-item{display:flex;align-items:center;gap:10px;width:100%;min-height:43px;padding:9px 10px;border:0;border-radius:8px;background:transparent;color:#52647c;text-align:left;font:inherit;font-size:13px;cursor:pointer}
+#toolbox .tool-nav-item:hover{background:#eaf0fa}
+#toolbox .tool-nav-item.active{background:#e3edff;color:#245cc4;font-weight:700}
+#toolbox .tool-nav-icon{width:23px;height:23px;display:grid;place-items:center;border-radius:6px;background:#e7edf6;color:#5377b5;font-size:14px;flex:none}
+#toolbox .tool-nav-item.active .tool-nav-icon{background:#cbdcff;color:#245cc4}
+#toolbox .tool-workspace{min-width:0}
+#toolbox .tool-grid{display:block}
+#toolbox .tool-card{display:none;min-height:250px;padding:20px}
+#toolbox .tool-card.active-tool{display:block}
+#toolbox .tool-card[hidden]{display:none}
+#toolbox .tool-card p{min-height:0;max-width:760px}
+@media(max-width:700px){
+ #toolbox .tool-layout{grid-template-columns:118px minmax(0,1fr);gap:8px}
+ #toolbox .tool-sidebar{top:76px;padding:5px;max-height:calc(100vh - 90px)}
+ #toolbox .tool-nav-item{font-size:11px;gap:5px;padding:8px 5px;line-height:1.35}
+ #toolbox .tool-nav-icon{width:19px;height:19px}
+ #toolbox .tool-card{padding:12px}
+}
