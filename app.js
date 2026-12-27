@@ -7,6 +7,7 @@ function tx(mode="readonly"){return db.transaction("docs",mode).objectStore("doc
 function ptx(mode="readonly"){return db.transaction("pdfs",mode).objectStore("pdfs")}
 function loadFile(file){if(!file)return;currentName=file.name||"扫描文件";rotation=0;filter="original";ocrText="";workingSource=null;const img=new Image();img.onload=()=>{currentImage=img;$("#filename").textContent=currentName;$("#editor").classList.remove("hidden");draw();window.scrollTo({top:$("#editor").offsetTop-80,behavior:"smooth"})};img.onerror=()=>alert("图片读取失败，请换一张图片。");img.src=URL.createObjectURL(file)}
 $("#camera").onchange=e=>{loadFile(e.target.files[0]);e.target.value=""};
+$("#examPicker")?.addEventListener("change",e=>{const file=e.target.files?.[0];if(file){loadFile(file);filter="exam";document.querySelectorAll("[data-filter]").forEach(x=>x.classList.toggle("selected",x.dataset.filter==="exam"));draw()}e.target.value="";});
 $("#picker").onchange=e=>{const files=[...e.target.files];if(files.length>1){batchSave(files);e.target.value="";return}loadFile(files[0]);e.target.value=""};
 async function batchSave(files){if(!db)return;let done=0;for(const file of files){if(!file.type.startsWith("image/"))continue;await new Promise(resolve=>{const r=tx("readwrite").add({name:file.name,blob:file,created:Date.now(),category:"未分类",ocrText:""});r.onsuccess=()=>{done++;resolve()};r.onerror=()=>resolve()})}renderDocs();alert("批量导入完成，已保存 "+done+" 张图片到本机。")}
 function sourceSize(source){return {width:source.naturalWidth||source.width,height:source.naturalHeight||source.height}}
